@@ -3,9 +3,9 @@ o principal (DATABASE_URL) e o separado (CONSULTAS_DATABASE_URL -- analistas,
 tratativas e consultas de notas, ver app/db.py). Cada tabela vai pro banco
 onde ela mora hoje.
 
-Pra quando o banco principal é trocado por um novo (ex.: a cota de rede da
-Neon estourou): o app e a sincronização passam a usar o novo na hora, e os
-dados antigos vêm depois, quando o antigo voltar a responder.
+Pra quando um banco é trocado por um novo (ex.: a cota de rede da Neon
+estourou) ou quando uma função ganha banco próprio (docs/bancos_por_funcao.md): o
+app passa a usar o novo, e os dados antigos vêm do banco de onde saíram.
 
 - Mantém o id de cada registro (número do protocolo de faturas, cookies de
   sessão dos analistas...). O banco novo começa os ids altos (ver
@@ -33,8 +33,8 @@ from sqlalchemy import create_engine, func, inspect, select, text
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from app import models  # noqa: E402,F401 (registra as tabelas)
-from app.db import Base, criar_tabelas_separadas, engine, engine_da_tabela, engine_emissao, engine_separado  # noqa: E402
+from app import agendamento, models  # noqa: E402,F401 (registra as tabelas)
+from app.db import Base, criar_tabelas_separadas, engine, engine_da_tabela  # noqa: E402
 from app.seed import init_db_and_seed  # noqa: E402
 
 NAO_COPIAR = {"tentativas_login", "painel_snapshots"}  # bloqueio de 15 min; Painel pronto: a sincronização regrava
@@ -116,7 +116,8 @@ def copiar(origem, tabela, simular: bool) -> None:
 def main() -> None:
     simular = "--simular" in sys.argv
     escolhidas = {t.strip() for a in sys.argv if a.startswith("--tabelas=") for t in a.split("=", 1)[1].split(",") if t.strip()}
-    desconhecidas = escolhidas - set(Base.metadata.tables)
+    todas = list(Base.metadata.sorted_tables) + list(agendamento.AgBase.metadata.sorted_tables)
+    desconhecidas = escolhidas - {t.name for t in todas}
     if desconhecidas:
         sys.exit(f"Tabela(s) desconhecida(s): {', '.join(sorted(desconhecidas))}")
     url_antigo = _url(os.environ.get("ANTIGO_DATABASE_URL", "").strip())
@@ -127,7 +128,9 @@ def main() -> None:
 
     init_db_and_seed()  # garante as tabelas nos bancos atuais
     criar_tabelas_separadas()  # bancos fora do principal (não faz nada se não houver)
-    for tabela in Base.metadata.sorted_tables:
+    if not escolhidas or "agendamentos_entrega" in escolhidas:
+        agendamento.preparar_tabelas()  # o agendamento tem metadata própria
+    for tabela in todas:
         if tabela.name not in NAO_COPIAR and (not escolhidas or tabela.name in escolhidas):
             copiar(origem, tabela, simular)
     if simular:

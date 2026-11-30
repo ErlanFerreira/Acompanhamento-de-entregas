@@ -1,7 +1,7 @@
 name: Migrar do banco antigo
 
-# Copia os dados do banco antigo (secret ANTIGO_DATABASE_URL) pro principal e
-# pro separado (scripts/migrar_banco_antigo.py). Rodar à mão, com o banco
+# Copia os dados do banco antigo (secret ANTIGO_DATABASE_URL) pro banco de cada
+# tabela (scripts/migrar_banco_antigo.py; mapa em docs/bancos_por_funcao.md). Rodar à mão, com o banco
 # antigo no ar; pode rodar de novo sem duplicar nada.
 on:
   workflow_dispatch:
@@ -34,5 +34,10 @@ jobs:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           CONSULTAS_DATABASE_URL: ${{ secrets.CONSULTAS_DATABASE_URL }}
           EMISSAO_DATABASE_URL: ${{ secrets.EMISSAO_DATABASE_URL }}  # banco só da emissão (opcional)
-          BIP_DATABASE_URL: ${{ secrets.BIP_DATABASE_URL }}  # banco só dos bips/protocolos (opcional)
+          BIP_DATABASE_URL: ${{ secrets.BIP_DATABASE_URL }}  # nome antigo do banco dos comprovantes/protocolos (opcional)
           PAINEL_DATABASE_URL: ${{ secrets.PAINEL_DATABASE_URL }}  # banco só do Painel pronto (opcional)
+          USUARIOS_DATABASE_URL: ${{ secrets.USUARIOS_DATABASE_URL }}  # login dos analistas (opcional)
+          COMPROVANTES_DATABASE_URL: ${{ secrets.COMPROVANTES_DATABASE_URL }}  # bips e tratativas (opcional)
+          PROTOCOLOS_DATABASE_URL: ${{ secrets.PROTOCOLOS_DATABASE_URL }}  # protocolos de fatura (opcional)
+          HISTORICO_DATABASE_URL: ${{ secrets.HISTORICO_DATABASE_URL }}  # fotos diárias do Histórico (opcional)
+          AGENDAMENTO_DATABASE_URL: ${{ secrets.AGENDAMENTO_DATABASE_URL }}  # agendamento de entregas (opcional)

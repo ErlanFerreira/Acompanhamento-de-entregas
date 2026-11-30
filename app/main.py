@@ -527,7 +527,11 @@ def usuarios_page(request: Request):
     return templates.TemplateResponse("usuarios.html", {"request": request, "active": "usuarios"})
 
 
-_BANCOS_USO = {"p": "Principal", "n": "Painel pronto", "b": "Emissão de Protocolo (bips)", "s": "Separado (login, tratativas, consultas)", "e": "Emissão de CT-e", "o": "Outro"}
+_BANCOS_USO = {
+    "p": "Principal (cargas)", "n": "Painel pronto", "h": "Histórico", "c": "Comprovantes (bips e tratativas)",
+    "t": "Protocolos de fatura", "u": "Usuários (login)", "a": "Agendamento", "e": "Emissão de CT-e",
+    "s": "Consultas de notas (e reserva dos bancos sem projeto próprio)", "b": "Bips e protocolos (antigo)", "o": "Outro",
+}
 _COTA_MB_DIA = 5 * 1024 / 30  # plano gratuito da Neon: 5 GB/mês de transferência por projeto
 
 

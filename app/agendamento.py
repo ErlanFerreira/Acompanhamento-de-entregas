@@ -6,8 +6,8 @@ previsão de entrega já sincronizados e monta a mensagem. O envio é pelo link
 wa.me (fase 1): abre o WhatsApp da analista com o texto pronto, ela só
 confere e envia. A resposta do cliente é marcada na tela.
 
-Mora no banco separado (CONSULTAS_DATABASE_URL, com o principal de reserva),
-com metadata e sessão próprias, como o Controle GDC.
+Mora no banco do agendamento (AGENDAMENTO_DATABASE_URL; sem ela, no banco das
+consultas -- CONSULTAS_DATABASE_URL -- ou no principal), com metadata e sessão próprias, como o Controle GDC.
 """
 
 import datetime
@@ -25,7 +25,7 @@ from . import db as banco
 from .models import Carga
 from .security import exigir_tela_api, usuario_logado
 
-engine_ag = banco.engine_separado
+engine_ag = banco.engine_agendamento
 AgBase = declarative_base()
 SessionAg = sessionmaker(bind=engine_ag, autoflush=False, autocommit=False)
 
