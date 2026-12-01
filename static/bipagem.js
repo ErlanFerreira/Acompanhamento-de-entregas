@@ -264,23 +264,24 @@
   }
 
   // Bipando em sequência, atualiza a lista de pendentes uma vez só, 1,5 s depois do último
-  // bip (antes cada bip refazia a consulta inteira no banco).
+  // bip (antes cada bip refazia a consulta inteira no banco). Bipar ou remover um bip só
+  // muda os pendentes; a lista de protocolos só muda ao gerar ou desfazer um protocolo.
   let faturasTimer = null;
   function agendarFaturas() {
     clearTimeout(faturasTimer);
-    faturasTimer = setTimeout(carregarFaturas, 1500);
+    faturasTimer = setTimeout(function () { carregarFaturas(true); }, 1500);
   }
 
-  async function carregarFaturas() {
+  async function carregarFaturas(soPendentes) {
     clearTimeout(faturasTimer);
     try {
       const [rp, rh] = await Promise.all([
         fetch("/api/bipagem/faturas/pendentes", { credentials: "same-origin" }),
-        fetch("/api/bipagem/faturas/protocolos", { credentials: "same-origin" }),
+        soPendentes ? null : fetch("/api/bipagem/faturas/protocolos", { credentials: "same-origin" }),
       ]);
-      if (!rp.ok || !rh.ok) throw new Error("HTTP " + (rp.ok ? rh.status : rp.status));
+      if (!rp.ok || (rh && !rh.ok)) throw new Error("HTTP " + (rp.ok ? rh.status : rp.status));
       const pendentes = (await rp.json()).pendentes || [];
-      const protocolos = (await rh.json()).protocolos || [];
+      const protocolos = rh ? (await rh.json()).protocolos || [] : null;
 
       pendBody.innerHTML = pendentes.map(function (g) {
         const rotulo = g.cnpj_raiz ? g.nome + " (" + g.cnpj_raiz + ")" : g.nome;
@@ -294,6 +295,7 @@
       }).join("");
       pendVazio.style.display = pendentes.length ? "none" : "";
 
+      if (!protocolos) return;
       protBody.innerHTML = protocolos.map(function (p) {
         return (
           "<tr>" +

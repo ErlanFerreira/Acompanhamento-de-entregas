@@ -1284,27 +1284,16 @@ def api_faturas_gerar_protocolo(request: Request, payload: dict, db: Session = D
     return {**_protocolo_to_dict(protocolo), "chaves": chaves}
 
 
-def _protocolos_visiveis(db: Session, empresas: set[str]) -> set[int]:
-    """Protocolos com pelo menos um CT-e das empresas do analista."""
-    visiveis = escopo.ctes_visiveis(db, empresas)
-    bips = db.query(Bipagem.protocolo_id, Bipagem.cnpj_filial, Bipagem.numero).filter(Bipagem.protocolo_id.isnot(None))
-    return {pid for pid, filial, numero in bips if (filial, numero) in visiveis}
-
-
 def _protocolo_permitido(request: Request, db: Session, protocolo_id: int) -> bool:
     empresas = escopo_empresas(request)
-    return empresas is None or protocolo_id in _protocolos_visiveis(db, empresas)
+    return empresas is None or protocolo_id in relatorios_bipagem.protocolos_visiveis(db, empresas, [protocolo_id])
 
 
 @app.get("/api/bipagem/faturas/protocolos", dependencies=[Depends(exigir_tela_api("bipagem"))])
 def api_faturas_protocolos(request: Request, db: Session = Depends(get_db)):
     # Sem o arquivo de cada protocolo: a lista só mostra número, data, tomador e
     # quantidade, e trazer os 50 arquivos a cada abertura da tela gastava a cota do banco.
-    q = db.query(ProtocoloFatura).options(defer(ProtocoloFatura.arquivo))
-    empresas = escopo_empresas(request)
-    if empresas is not None:
-        q = q.filter(ProtocoloFatura.id.in_(_protocolos_visiveis(db, empresas) or {-1}))
-    protocolos = q.order_by(ProtocoloFatura.criado_em.desc()).limit(50).all()
+    protocolos = relatorios_bipagem.listar_protocolos(db, escopo_empresas(request), 50)
     return {"protocolos": [_protocolo_to_dict(p) for p in protocolos]}
 
 

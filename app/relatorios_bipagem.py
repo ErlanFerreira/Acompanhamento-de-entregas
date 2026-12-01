@@ -24,7 +24,7 @@ from openpyxl.drawing.image import Image
 from openpyxl.worksheet.pagebreak import Break
 from openpyxl.formatting.formatting import ConditionalFormattingList
 from sqlalchemy import and_, func, or_
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from . import chave_cte
 from .escopo import carga_visivel, filtro_cargas
@@ -761,6 +761,59 @@ def faturas_pendentes(db: Session, empresas: set[str] | None = None) -> list[dic
     return sorted(
         ({k: v for k, v in g.items() if k != "bips"} for g in grupos.values()),
         key=lambda g: (g["nome"] or "").upper(),
+    )
+
+
+def protocolos_visiveis(db: Session, empresas: set[str], ids: list[int]) -> set[int]:
+    """Entre os protocolos `ids`, os que têm pelo menos um CT-e das `empresas`.
+    Lê só os bips desses protocolos e só os CT-e que eles citam (antes lia todos os
+    CT-e da empresa e todos os bips já protocolados, a cada abertura da tela)."""
+    ids = list(ids)
+    if not ids:
+        return set()
+    bips = []
+    for bloco in _em_blocos(ids):
+        bips += db.query(Bipagem.protocolo_id, Bipagem.cnpj_filial, Bipagem.numero).filter(Bipagem.protocolo_id.in_(bloco)).all()
+    por_filial: dict[str | None, set[str]] = {}
+    for _, filial, numero in bips:
+        if numero is not None:
+            por_filial.setdefault(filial, set()).update(_candidatos_numero(numero))
+    visiveis: set[tuple] = set()  # (filial, número do CT-e) das empresas
+    for filial, candidatos in por_filial.items():
+        for bloco in _em_blocos(sorted(candidatos)):
+            for f, cte in db.query(Carga.cnpj_filial, Carga.cte).filter(
+                Carga.cnpj_filial == filial, Carga.cte.in_(bloco), filtro_cargas(empresas)
+            ):
+                if cte and cte.isdigit():
+                    visiveis.add((f, int(cte)))
+    return {pid for pid, filial, numero in bips if (filial, numero) in visiveis}
+
+
+def listar_protocolos(db: Session, empresas: set[str] | None, limite: int = 50) -> list[ProtocoloFatura]:
+    """Os `limite` protocolos mais recentes (sem o arquivo) -- com `empresas`, só os que
+    têm CT-e delas. Para o analista, olha os protocolos de 100 em 100 (do mais novo
+    pro mais antigo) até juntar o suficiente, em vez de cruzar todos de uma vez."""
+    base = db.query(ProtocoloFatura.id).order_by(ProtocoloFatura.criado_em.desc(), ProtocoloFatura.id.desc())
+    if empresas is None:
+        ids = [i for (i,) in base.limit(limite)]
+    else:
+        ids, inicio = [], 0
+        while len(ids) < limite:
+            pagina = [i for (i,) in base.offset(inicio).limit(100)]
+            if not pagina:
+                break
+            ver = protocolos_visiveis(db, empresas, pagina)
+            ids += [i for i in pagina if i in ver]
+            inicio += 100
+        ids = ids[:limite]
+    if not ids:
+        return []
+    return (
+        db.query(ProtocoloFatura)
+        .options(defer(ProtocoloFatura.arquivo))
+        .filter(ProtocoloFatura.id.in_(ids))
+        .order_by(ProtocoloFatura.criado_em.desc(), ProtocoloFatura.id.desc())
+        .all()
     )
 
 
