@@ -120,7 +120,7 @@
     else itens.unshift(r);
     salvar();
     render();
-    carregarFaturas();
+    agendarFaturas();
     if (r.duplicado) {
       const quando = new Date(r.bipado_em).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });
       const noProtocolo = r.protocolo_id ? " Já está no protocolo de faturas nº " + esc(r.protocolo_id) + "." : "";
@@ -200,7 +200,7 @@
     itens = itens.filter(function (x) { return x.chave !== chave; });
     salvar();
     render();
-    carregarFaturas();
+    agendarFaturas();
     fLeitura.focus();
   });
 
@@ -263,7 +263,16 @@
     return baixar("/api/bipagem/faturas/protocolos/" + id + "/arquivo", {}, "protocolo_faturas_" + id + ".xlsx", botao);
   }
 
+  // Bipando em sequência, atualiza a lista de pendentes uma vez só, 1,5 s depois do último
+  // bip (antes cada bip refazia a consulta inteira no banco).
+  let faturasTimer = null;
+  function agendarFaturas() {
+    clearTimeout(faturasTimer);
+    faturasTimer = setTimeout(carregarFaturas, 1500);
+  }
+
   async function carregarFaturas() {
+    clearTimeout(faturasTimer);
     try {
       const [rp, rh] = await Promise.all([
         fetch("/api/bipagem/faturas/pendentes", { credentials: "same-origin" }),

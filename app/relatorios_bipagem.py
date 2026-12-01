@@ -57,23 +57,58 @@ def _serie_confere(carga: Carga, dados: dict) -> bool:
     return serie == dados["serie"]
 
 
+def _candidatos_numero(numero) -> set[str]:
+    # No banco o número vem como no relatório do GW (ex: "088375", 6 dígitos
+    # com zeros à esquerda); na chave são 9 dígitos -- testa as variações.
+    return {str(numero)} | {str(numero).zfill(w) for w in range(6, 10)}
+
+
+def _escolher_carga(cargas: list[Carga], dados: dict) -> Carga | None:
+    # Os que têm série (e ela confere) antes dos sem série, gravados antes
+    # do relatório trazer essa coluna.
+    cargas = sorted(cargas, key=lambda c: c.serie is None)
+    return next((c for c in cargas if _serie_confere(c, dados)), None)
+
+
 def buscar_carga(db: Session, dados: dict) -> Carga | None:
     """Acha o CT-e/minuta da chave decodificada no banco -- mesma filial e
     número; havendo mais de um (CT-e e minuta com o mesmo número), a série
     decide quando o relatório a traz."""
-    # No banco o número vem como no relatório do GW (ex: "088375", 6 dígitos
-    # com zeros à esquerda); na chave são 9 dígitos -- testa as variações.
-    numero = dados["numero"]
-    candidatos = {str(numero)} | {str(numero).zfill(w) for w in range(6, 10)}
     cargas = (
         db.query(Carga)
-        .filter(Carga.cnpj_filial == dados["cnpj_emitente"], Carga.cte.in_(candidatos))
+        .filter(Carga.cnpj_filial == dados["cnpj_emitente"], Carga.cte.in_(_candidatos_numero(dados["numero"])))
         .all()
     )
-    # Os que têm série (e ela confere) antes dos sem série, gravados antes
-    # do relatório trazer essa coluna.
-    cargas.sort(key=lambda c: c.serie is None)
-    return next((c for c in cargas if _serie_confere(c, dados)), None)
+    return _escolher_carga(cargas, dados)
+
+
+# Quantos números vão em cada `IN (...)` das buscas em lote (Postgres aceita 32 mil
+# parâmetros por consulta; o SQLite dos testes, 32 mil desde a 3.32).
+_TAMANHO_LOTE = 1500
+
+
+def _em_blocos(valores: list[str]):
+    for i in range(0, len(valores), _TAMANHO_LOTE):
+        yield valores[i:i + _TAMANHO_LOTE]
+
+
+def buscar_cargas_em_lote(db: Session, lista_dados: list[dict]) -> list[Carga | None]:
+    """O mesmo resultado de `buscar_carga` para cada item da lista, mas em poucas
+    consultas (uma por filial e bloco de 1.500 números) em vez de uma por item."""
+    por_filial: dict[str | None, set[str]] = {}
+    for d in lista_dados:
+        por_filial.setdefault(d["cnpj_emitente"], set()).update(_candidatos_numero(d["numero"]))
+    achadas: dict[tuple, list[Carga]] = {}
+    for filial, candidatos in por_filial.items():
+        for bloco in _em_blocos(sorted(candidatos)):
+            for c in db.query(Carga).filter(Carga.cnpj_filial == filial, Carga.cte.in_(bloco)):
+                achadas.setdefault((c.cnpj_filial, c.cte), []).append(c)
+    return [
+        _escolher_carga(
+            [c for cand in _candidatos_numero(d["numero"]) for c in achadas.get((d["cnpj_emitente"], cand), [])], d
+        )
+        for d in lista_dados
+    ]
 
 
 def serie_normalizada(serie: str | None) -> str | None:
@@ -90,17 +125,36 @@ def _buscar_por_redespacho(db: Session, dados: dict) -> Carga | None:
     um CT-e nosso, e o emitente (o parceiro) é o tomador desse CT-e -- a raiz
     do CNPJ precisa bater, pra não confundir parceiros diferentes que usam o
     mesmo número."""
-    numero = dados["numero"]
-    candidatos = {str(numero)} | {str(numero).zfill(w) for w in range(6, 10)}
     raiz_parceiro = dados["cnpj_emitente"][:8]
     cargas = [
-        c for c in db.query(Carga).filter(Carga.cte_redespacho.in_(candidatos))
+        c for c in db.query(Carga).filter(Carga.cte_redespacho.in_(_candidatos_numero(dados["numero"])))
         if (c.cnpj_consignatario or "")[:8] == raiz_parceiro
     ]
     # Mais de um (número reaproveitado pelo parceiro em outro período): o
     # mais recente.
     cargas.sort(key=lambda c: c.emissao or "", reverse=True)
     return cargas[0] if cargas else None
+
+
+def _buscar_por_redespacho_em_lote(db: Session, lista_dados: list[dict]) -> list[Carga | None]:
+    """O mesmo resultado de `_buscar_por_redespacho` para cada item, em poucas consultas."""
+    candidatos: set[str] = set()
+    for d in lista_dados:
+        candidatos |= _candidatos_numero(d["numero"])
+    achadas: dict[str, list[Carga]] = {}
+    for bloco in _em_blocos(sorted(candidatos)):
+        for c in db.query(Carga).filter(Carga.cte_redespacho.in_(bloco)):
+            achadas.setdefault(c.cte_redespacho, []).append(c)
+    resultado = []
+    for d in lista_dados:
+        raiz_parceiro = d["cnpj_emitente"][:8]
+        cargas = [
+            c for cand in _candidatos_numero(d["numero"]) for c in achadas.get(cand, [])
+            if (c.cnpj_consignatario or "")[:8] == raiz_parceiro
+        ]
+        cargas.sort(key=lambda c: c.emissao or "", reverse=True)
+        resultado.append(cargas[0] if cargas else None)
+    return resultado
 
 
 def _numeros_nf(texto: str | None) -> set[int]:
@@ -222,6 +276,53 @@ def carga_do_bip(db: Session, bip: Bipagem) -> Carga | None:
         return resolver_leitura(db, bip.chave)[1]
     except chave_cte.ChaveInvalida:
         return None
+
+
+def cargas_dos_bips(db: Session, bips: list[Bipagem]) -> dict[int, Carga | None]:
+    """`carga_do_bip` de vários bips de uma vez, em poucas consultas (uma por filial
+    em cada etapa) em vez de uma ou mais por bip. Mesmo resultado, mesma ordem de
+    tentativas: documento gravado no bip; se não achar, a chave lida (nosso CT-e ou
+    minuta pelos dados dela, depois o CT-e do parceiro pelo redespacho)."""
+    bips = list(bips)
+
+    def dados_do_bip(bip: Bipagem) -> dict:
+        serie = serie_normalizada(bip.serie)
+        minuta = serie == "M"
+        return {
+            "cnpj_emitente": bip.cnpj_filial,
+            "numero": bip.numero,
+            "serie": "99" if minuta else (serie or ""),
+            "modelo": chave_cte.MODELO_MINUTA if minuta else chave_cte.MODELO_CTE,
+        }
+
+    achados = dict(zip((b.id for b in bips), buscar_cargas_em_lote(db, [dados_do_bip(b) for b in bips])))
+
+    # Os que o documento gravado não achou: refaz pela chave lida.
+    pela_chave: list[tuple[Bipagem, dict]] = []
+    for bip in bips:
+        if achados[bip.id] is not None:
+            continue
+        texto = (bip.chave or "").strip()
+        if re.fullmatch(r"\d{1,9}", texto) and int(texto) > 0:
+            achados[bip.id] = resolver_leitura(db, bip.chave)[1]  # NF digitada: caminho de sempre (raro)
+            continue
+        try:
+            dados = chave_cte.decodificar(texto)
+        except chave_cte.ChaveInvalida:
+            continue
+        if dados["modelo"] == chave_cte.MODELO_NFE:
+            achados[bip.id] = resolver_chave(db, dados)[1]  # DANFE: caminho de sempre (raro)
+            continue
+        pela_chave.append((bip, dados))
+
+    if pela_chave:
+        for (bip, _), carga in zip(pela_chave, buscar_cargas_em_lote(db, [d for _, d in pela_chave])):
+            achados[bip.id] = carga
+        parceiro = [(b, d) for b, d in pela_chave if achados[b.id] is None and d["modelo"] != chave_cte.MODELO_MINUTA]
+        if parceiro:
+            for (bip, _), carga in zip(parceiro, _buscar_por_redespacho_em_lote(db, [d for _, d in parceiro])):
+                achados[bip.id] = carga
+    return achados
 
 
 def _data(iso: str | None):
@@ -447,8 +548,7 @@ def _substituir(celula, antigo: str, novo: str):
         celula.value = valor.replace(antigo, novo)
 
 
-def _item_protocolo(db: Session, bip: Bipagem) -> dict:
-    carga = carga_do_bip(db, bip)
+def _item_protocolo(carga: Carga | None, bip: Bipagem) -> dict:
     return {
         "cnpj_filial": carga.cnpj_filial if carga else bip.cnpj_filial,
         # DACTE Nº = conhecimento do parceiro; sem redespacho, o nosso.
@@ -550,8 +650,9 @@ def gerar_protocolo_faturas(db: Session, bips: list[Bipagem]) -> bytes:
     # (filiais dele, mesma raiz -- ex: FL Brasil, Modular, Capivari) sai
     # consolidado numa aba só.
     grupos: dict[tuple, list[dict]] = {}
+    cargas = cargas_dos_bips(db, bips)
     for bip in bips:
-        item = _item_protocolo(db, bip)
+        item = _item_protocolo(cargas[bip.id], bip)
         if item:
             cliente = item["tomador_cnpj"][:8] if item["tomador_cnpj"] else item["tomador_nome"]
             grupos.setdefault((item["cnpj_filial"], cliente), []).append(item)
@@ -634,8 +735,9 @@ def _pendentes_por_tomador(db: Session, empresas: set[str] | None = None) -> dic
         .order_by(Bipagem.bipado_em.asc())
         .all()
     )
+    cargas = cargas_dos_bips(db, bips)
     for bip in bips:
-        carga = carga_do_bip(db, bip)
+        carga = cargas[bip.id]
         if not carga_visivel(carga, empresas):
             continue
         tid = id_tomador(carga)
