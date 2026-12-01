@@ -4,13 +4,10 @@ Cada projeto gratuito da Neon tem a própria cota de 5 GB/mês de transferência
 banco por função, o que uma tela lê não gasta a cota das outras, e uma função continua
 funcionando se outro banco estourar.
 
-**Estado em 01/12/2026.** Todos os projetos abaixo existem na Neon. Estão **ligados e com os
-dados** (variável na Vercel + Redeploy): `sac-painel`, `sac-comprovantes`, `sac-protocolos`,
-`sac-usuarios`, `sac-agendamento`, além de `sac-emissao`, `sac-gdc` e `sac-consultas`, que já
-estavam. **Ainda não ligado: `sac-historico`**: o projeto existe (vazio), mas não há
-`HISTORICO_DATABASE_URL` na Vercel nem no GitHub, então `historico_dia` e `historico_tomador`
-continuam no `sac-cargas`. Para ligar, siga o passo a passo abaixo (a sincronização lê essa
-variável).
+**Estado em 01/12/2026: todos os bancos abaixo estão ligados e com os dados** (variável na
+Vercel e no GitHub + Redeploy): `sac-painel`, `sac-historico`, `sac-comprovantes`,
+`sac-protocolos`, `sac-usuarios` e `sac-agendamento` entraram em 01/12; `sac-emissao`,
+`sac-gdc` e `sac-consultas` já estavam.
 
 Cada variável é **opcional** no código: sem ela a tabela fica onde estava antes (coluna "Se
 não houver a variável"), então dá para ligar ou desligar um banco de cada vez.
@@ -93,8 +90,12 @@ Copiados, nesta ordem: `usuarios` (8) e `agendamentos_entrega` (52) a partir do
 `protocolos_fatura` (92) a partir do `sac-cargas`. Rodou-se a cópia de bips e protocolos uma
 segunda vez logo antes do Redeploy (nada novo a copiar), o sync gravou o Painel pronto no
 `sac-painel` novo e a Vercel foi redeployada com as cinco variáveis novas (`PAINEL_`,
-`USUARIOS_`, `AGENDAMENTO_`, `COMPROVANTES_` e `PROTOCOLOS_DATABASE_URL`). O histórico não
-entrou nessa leva.
+`USUARIOS_`, `AGENDAMENTO_`, `COMPROVANTES_` e `PROTOCOLOS_DATABASE_URL`).
+
+Na mesma noite entrou o histórico: `historico_dia` (35) e `historico_tomador` (61.881) copiados
+do `sac-cargas`, `HISTORICO_DATABASE_URL` na Vercel e novo Redeploy. Conferido em produção: a
+tela de Histórico respondeu com a série completa (de 01/11 a 01/12) e o `/uso-banco` passou a
+mostrar a coluna "Histórico" com as leituras de `api_historico`, sem leitura nova no principal.
 
 ## Cuidados
 
