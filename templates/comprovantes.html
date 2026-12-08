@@ -28,7 +28,11 @@
     </div>
     <div class="filter-group">
       <span class="filter-label">Tomador</span>
-      <select id="f-tomador" class="comp-select-largo"><option value="all">Todos</option></select>
+      <div class="comp-combo" id="f-tomador-combo">
+        <input type="text" id="f-tomador" class="comp-select-largo" placeholder="Todos — digite o nome" autocomplete="off" spellcheck="false"
+               role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="f-tomador-lista">
+        <ul class="comp-combo-lista" id="f-tomador-lista" role="listbox" hidden></ul>
+      </div>
     </div>
     <div class="filter-group">
       <span class="filter-label">Filial</span>

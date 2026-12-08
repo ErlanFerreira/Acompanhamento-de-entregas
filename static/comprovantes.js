@@ -247,9 +247,7 @@
         el.appendChild(opt);
       });
     }
-    const tomadorEl = document.getElementById("f-tomador");
     const filialEl = document.getElementById("f-filial");
-    preencherSelect(tomadorEl, r => r.consignatario);
     preencherSelect(filialEl, r => r.filial_nome);
 
     const TODAS = ["com", "falta_entregue", "falta_pendente"];
@@ -314,7 +312,84 @@
     }
     dateFromEl.addEventListener("change", aoMudarDatas);
     dateToEl.addEventListener("change", aoMudarDatas);
-    tomadorEl.addEventListener("change", function () { state.tomador = this.value; render(); });
+    // Tomador: campo de texto; enquanto digita aparecem embaixo os tomadores
+    // cujo nome contém o trecho (sem diferenciar acento nem maiúscula).
+    const tomadorCombo = (function () {
+      const input = document.getElementById("f-tomador");
+      const lista = document.getElementById("f-tomador-lista");
+      const semAcento = t => t.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+      const contagem = new Map();
+      records.forEach(r => contagem.set(r.consignatario, (contagem.get(r.consignatario) || 0) + 1));
+      const nomes = Array.from(contagem.keys()).sort((a, b) => a.localeCompare(b, "pt-BR"))
+        .map(n => ({ nome: n, chave: semAcento(n) }));
+      const MAX = 60;
+      let opcoes = [], ativa = -1;
+
+      function abrir() {
+        const termo = semAcento(input.value.trim());
+        // Com o tomador já escolhido no campo, mostra a lista toda.
+        const filtrar = termo && input.value !== state.tomador;
+        const achados = filtrar ? nomes.filter(n => n.chave.includes(termo)) : nomes;
+        opcoes = [{ nome: "all", rotulo: "Todos" }].concat(achados.slice(0, MAX).map(n => ({ nome: n.nome, rotulo: n.nome })));
+        lista.innerHTML = opcoes.map((o, i) =>
+          '<li role="option" data-i="' + i + '"' + (o.nome === state.tomador ? ' aria-selected="true"' : "") + ">" +
+          (o.nome === "all" ? "<em>Todos</em>" : esc(o.rotulo) + ' <span class="comp-combo-n">' + fmtN(contagem.get(o.nome)) + "</span>") +
+          "</li>").join("") +
+          (achados.length > MAX ? '<li class="comp-combo-info">+' + fmtN(achados.length - MAX) + " — continue digitando</li>" : "") +
+          (filtrar && !achados.length ? '<li class="comp-combo-info">Nenhum tomador com esse nome</li>' : "");
+        ativa = filtrar && achados.length ? 1 : -1;
+        marcar();
+        lista.hidden = false;
+        input.setAttribute("aria-expanded", "true");
+      }
+      function fechar() {
+        lista.hidden = true;
+        input.setAttribute("aria-expanded", "false");
+      }
+      function marcar() {
+        lista.querySelectorAll("li[data-i]").forEach(li => li.classList.toggle("ativa", +li.dataset.i === ativa));
+        const li = lista.querySelector("li.ativa");
+        if (li) li.scrollIntoView({ block: "nearest" });
+      }
+      function mostrar() { input.value = state.tomador === "all" ? "" : state.tomador; }
+      function escolher(nome) {
+        fechar();
+        const mudou = nome !== state.tomador;
+        state.tomador = nome;
+        mostrar();
+        if (mudou) render();
+      }
+
+      input.addEventListener("focus", function () { this.select(); abrir(); });
+      input.addEventListener("input", abrir);
+      input.addEventListener("keydown", function (e) {
+        if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+          e.preventDefault();
+          if (lista.hidden) { abrir(); return; }
+          const n = opcoes.length;
+          ativa = e.key === "ArrowDown" ? (ativa + 1) % n : (ativa - 1 + n) % n;
+          marcar();
+        } else if (e.key === "Enter") {
+          e.preventDefault();
+          if (!lista.hidden && ativa >= 0) escolher(opcoes[ativa].nome);
+          else if (!input.value.trim()) escolher("all");
+        } else if (e.key === "Escape") {
+          fechar(); mostrar(); input.blur();
+        }
+      });
+      // mousedown (e não click) pra escolher antes do blur fechar a lista.
+      lista.addEventListener("mousedown", function (e) {
+        e.preventDefault();
+        const li = e.target.closest("li[data-i]");
+        if (li) escolher(opcoes[+li.dataset.i].nome);
+      });
+      input.addEventListener("blur", function () {
+        fechar();
+        // Campo apagado = todos; texto solto sem escolher volta ao tomador atual.
+        if (!input.value.trim()) escolher("all"); else mostrar();
+      });
+      return { mostrar };
+    })();
     filialEl.addEventListener("change", function () { state.filial = this.value; render(); });
     document.querySelectorAll("#f-situacao .chip").forEach(chip => {
       chip.addEventListener("click", function () {
@@ -336,7 +411,7 @@
       state.situacoes = new Set(TODAS);
       datePresetEl.value = "14";
       [dateFromEl, dateToEl, dateSepEl].forEach(el => { el.style.display = "none"; });
-      tomadorEl.value = "all"; filialEl.value = "all";
+      tomadorCombo.mostrar(); filialEl.value = "all";
       document.getElementById("f-search").value = "";
       document.querySelectorAll("#f-situacao .chip").forEach(c => c.classList.add("active"));
       render();

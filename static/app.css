@@ -323,6 +323,18 @@ tr.bip-row-warn td { background: color-mix(in srgb, var(--status-warning) 8%, tr
 .comp-stack > div { height: 100%; }
 .comp-de { color: var(--text-muted); font-weight: 400; }
 .comp-select-largo { max-width: 280px; }
+.comp-combo { position: relative; }
+.comp-combo input[type="text"] { width: 280px; }
+.comp-combo-lista {
+  position: absolute; top: calc(100% + 4px); left: 0; z-index: 30; width: max(100%, 340px); max-height: 320px; overflow: auto;
+  margin: 0; padding: 4px; list-style: none; background: var(--surface-1); border: 1px solid var(--border);
+  border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,.16); font-size: 12.5px;
+}
+.comp-combo-lista li { padding: 6px 8px; border-radius: 5px; cursor: pointer; display: flex; justify-content: space-between; gap: 10px; }
+.comp-combo-lista li.ativa, .comp-combo-lista li[data-i]:hover { background: var(--gridline); }
+.comp-combo-lista li[aria-selected="true"] { font-weight: 600; color: var(--accent); }
+.comp-combo-lista li.comp-combo-info { cursor: default; color: var(--text-muted); font-style: italic; }
+.comp-combo-n { color: var(--text-muted); font-variant-numeric: tabular-nums; font-weight: 400; }
 
 .comp-pend { border-left: 3px solid var(--accent); padding: 10px 0 0 12px; }
 .comp-pend-head { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; font-size: 13px; margin-bottom: 8px; }
