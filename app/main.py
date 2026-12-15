@@ -1121,6 +1121,15 @@ def api_separar_faturas_consultar(request: Request, payload: dict, db: Session =
     return separar_faturas.consultar(db, str(payload.get("leitura") or ""), raizes, filiais, escopo_empresas(request))
 
 
+@app.post("/api/separar-faturas/detalhes", dependencies=[Depends(exigir_tela_api("bipagem"))])
+def api_separar_faturas_detalhes(request: Request, payload: dict, db: Session = Depends(get_db)):
+    """CT-e do parceiro, NF e destino dos CT-e de uma fatura (lista dos que faltam)."""
+    filial = str(payload.get("cnpj_filial") or "")
+    ctes = [str(n) for n in (payload.get("ctes") or []) if str(n or "").isdigit()][:5000]
+    return {"detalhes": separar_faturas.detalhes_fatura(db, filial if filial.isdigit() else None, ctes,
+                                                        escopo_empresas(request))}
+
+
 def _resultado_bipagem(db: Session, leitura: str, empresas: set[str] | None = None) -> dict:
     # Aceita a chave do nosso CT-e/minuta, a do DACTE do parceiro
     # (redespacho), a da DANFE ou o número da NF digitado -- em todos os

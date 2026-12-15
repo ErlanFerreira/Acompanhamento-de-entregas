@@ -18,6 +18,16 @@
   .sf-painel .sf-det { font-size: 17px; margin-top: 10px; line-height: 1.5; }
   .sf-painel .sf-det hr { border: none; border-top: 1px solid #fff5; margin: 8px 0; }
   .sf-painel .sf-aviso { margin-top: 12px; font-size: 19px; font-weight: 700; background: #0003; padding: 6px 14px; border-radius: 8px; }
+  .sf-chip .sf-falta { background: #0003; border-radius: 6px; padding: 1px 7px; font-size: 13px; }
+  .sf-fatura-falta { border: 1px solid var(--gridline); border-radius: 10px; margin-top: 10px; }
+  .sf-fatura-falta > summary { cursor: pointer; padding: 10px 14px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 15px; }
+  .sf-fatura-falta > summary .sf-bola { width: 14px; height: 14px; border-radius: 50%; display: inline-block; }
+  .sf-fatura-falta > summary .sf-conta { color: var(--text-secondary); font-size: 13.5px; }
+  .sf-fatura-falta > summary .btn { margin-left: auto; padding: 3px 10px; font-size: 12.5px; }
+  .sf-fatura-falta .table-scroll { margin: 0 12px 12px; max-height: 360px; }
+  .sf-barra { height: 6px; background: var(--gridline); border-radius: 3px; overflow: hidden; flex: 1 1 120px; max-width: 220px; }
+  .sf-barra > span { display: block; height: 100%; }
+  .sf-completa { padding: 0 14px 12px; color: var(--status-good, #15803d); font-weight: 600; }
   @media (max-width: 700px) { .sf-painel .sf-numero { font-size: 96px; } .sf-painel .sf-numero.varias { font-size: 56px; } }
 </style>
 {% endblock %}
@@ -45,6 +55,12 @@
     <input type="text" id="sf-leitura" class="bip-input" autocomplete="off" inputmode="numeric"
            placeholder="Bipe o DACTE (do parceiro ou o nosso) — ou digite o nº do CT-e e tecle Enter">
     <div class="sf-painel" id="sf-painel"><div class="sf-rotulo">Carregue as faturas e bipe</div></div>
+  </section>
+
+  <section class="table-section" id="sf-faltam-sec" style="margin-bottom: 20px;" hidden>
+    <h2 style="margin: 0; font-size: 17px;">O que falta separar</h2>
+    <p class="sf-msg" style="margin: 4px 0 0;">Cada bip que acha a fatura marca o CT-e como separado. A marcação fica só nesta tela: se recarregar a página, recomeça do zero.</p>
+    <div id="sf-faltam"></div>
   </section>
 </div>
 {% endblock %}

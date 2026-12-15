@@ -86,6 +86,27 @@ def _por_redespacho(db: Session, numero, raizes: set[str]) -> list[Carga]:
     ]
 
 
+def detalhes_fatura(db: Session, cnpj_filial: str | None, ctes: list[str],
+                    empresas: set[str] | None) -> dict[str, dict]:
+    """CT-e do parceiro, NF e destino de cada CT-e da fatura, pra lista dos
+    que faltam separar. Chave = nº do CT-e sem zeros à esquerda."""
+    numeros = [int(n) for n in ctes if str(n).isdigit() and int(n) > 0]
+    saida: dict[str, dict] = {}
+    passo = relatorios_bipagem._TAMANHO_LOTE // 5  # ~5 variações por número
+    for i in range(0, len(numeros), passo):
+        candidatos: set[str] = set()
+        for n in numeros[i:i + passo]:
+            candidatos |= relatorios_bipagem._candidatos_numero(n)
+        consulta = db.query(Carga).filter(Carga.cte.in_(candidatos))
+        if cnpj_filial:
+            consulta = consulta.filter(Carga.cnpj_filial == cnpj_filial)
+        for c in consulta:
+            if not (c.cte or "").isdigit() or not escopo.carga_visivel(c, empresas):
+                continue
+            saida.setdefault(str(int(c.cte)), _carga_dict(c, "nosso"))
+    return saida
+
+
 def consultar(db: Session, leitura: str, raizes_clientes: set[str], filiais: set[str],
               empresas: set[str] | None) -> dict:
     """CT-e nossos que o documento bipado representa.

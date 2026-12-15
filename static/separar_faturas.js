@@ -12,9 +12,13 @@
   const lista = document.getElementById("sf-faturas");
   const entrada = document.getElementById("sf-leitura");
   const painel = document.getElementById("sf-painel");
+  const faltamSec = document.getElementById("sf-faltam-sec");
+  const faltamDiv = document.getElementById("sf-faltam");
 
-  // {fatura, ano, cnpj_filial, cnpj_cliente, ctes: Set, cor, arquivo}
+  // {fatura, ano, cnpj_filial, cnpj_cliente, ctes: Set, cor, arquivo,
+  //  separados: Set (CT-e já bipados), det: {cte: detalhes da base}}
   let faturas = [];
+  const abertas = new Set();  // faturas com a lista de faltantes aberta
 
   const esc = s => String(s == null ? "" : s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
   const semZeros = s => String(s).replace(/^0+/, "") || "0";
@@ -29,11 +33,90 @@
     return CORES.find(c => !usadas.has(c)) || CORES[faturas.length % CORES.length];
   }
 
+  const chaveFat = f => f.cnpj_filial + "|" + f.fatura;
+  const faltantes = f => [...f.ctes].filter(n => !f.separados.has(n)).sort((a, b) => Number(a) - Number(b));
+
   function renderFaturas() {
-    lista.innerHTML = faturas.map((f, i) =>
-      '<span class="sf-chip" style="background:' + f.cor + '">Fatura <b>' + esc(f.fatura) + '</b> · ' +
-      f.ctes.size + ' CT-e<button type="button" data-i="' + i + '" title="Tirar esta fatura">✕</button></span>'
-    ).join("");
+    lista.innerHTML = faturas.map((f, i) => {
+      const falta = f.ctes.size - f.separados.size;
+      return '<span class="sf-chip" style="background:' + f.cor + '">Fatura <b>' + esc(f.fatura) + '</b> · ' +
+        f.separados.size + ' de ' + f.ctes.size + ' <span class="sf-falta">' + (falta ? "faltam " + falta : "completa ✔") +
+        '</span><button type="button" data-i="' + i + '" title="Tirar esta fatura">✕</button></span>';
+    }).join("");
+    renderFaltam();
+  }
+
+  function linhaFalta(f, n) {
+    const d = f.det[n] || {};
+    const emissao = String(d.emissao || "").replace(/^(\d{4})-(\d{2})-(\d{2})$/, "$3/$2/$1");
+    return "<tr><td class=\"num\">" + esc(d.cte_fmt || n.padStart(6, "0")) + "</td><td class=\"num\">" + esc(d.cte_parceiro || "") +
+      "</td><td>" + esc(d.notas_fiscais || "") + "</td><td>" + esc(d.destinatario || "") + "</td><td>" +
+      esc([d.cidade_dest, d.uf_dest].filter(Boolean).join("/")) + "</td><td class=\"num\">" + esc(emissao) + "</td></tr>";
+  }
+
+  function renderFaltam() {
+    faltamSec.hidden = !faturas.length;
+    faltamDiv.innerHTML = faturas.map((f, i) => {
+      const falta = faltantes(f);
+      const pct = f.ctes.size ? Math.round(100 * f.separados.size / f.ctes.size) : 0;
+      let corpo;
+      if (!falta.length) corpo = '<div class="sf-completa">Todos os ' + f.ctes.size + " CT-e desta fatura foram bipados.</div>";
+      else corpo = '<div class="table-scroll"><table class="detail"><thead><tr><th>CT-e nosso</th><th>CT-e parceiro</th>' +
+        "<th>NF</th><th>Destinatário</th><th>Cidade</th><th>Emissão</th></tr></thead><tbody>" +
+        falta.map(n => linhaFalta(f, n)).join("") + "</tbody></table></div>";
+      return '<details class="sf-fatura-falta" data-k="' + esc(chaveFat(f)) + '"' + (abertas.has(chaveFat(f)) ? " open" : "") + ">" +
+        '<summary><span class="sf-bola" style="background:' + f.cor + '"></span><b>Fatura ' + esc(f.fatura) + "</b>" +
+        '<span class="sf-conta">' + (falta.length ? "faltam <b>" + falta.length + "</b> de " + f.ctes.size : "completa ✔") + "</span>" +
+        '<span class="sf-barra"><span style="width:' + pct + "%;background:" + f.cor + '"></span></span>' +
+        (falta.length ? '<button type="button" class="btn" data-copiar="' + i + '">Copiar lista</button>' : "") +
+        "</summary>" + corpo + "</details>";
+    }).join("");
+  }
+
+  faltamDiv.addEventListener("toggle", e => {
+    const d = e.target;
+    if (!d.matches || !d.matches("details[data-k]")) return;
+    if (d.open) abertas.add(d.dataset.k); else abertas.delete(d.dataset.k);
+  }, true);
+
+  faltamDiv.addEventListener("click", async e => {
+    const b = e.target.closest("button[data-copiar]");
+    if (!b) return;
+    e.preventDefault();
+    const f = faturas[Number(b.dataset.copiar)];
+    const linhas = [["Fatura", "CT-e nosso", "CT-e parceiro", "NF", "Destinatário", "Cidade/UF", "Emissão"].join("\t")];
+    for (const n of faltantes(f)) {
+      const d = f.det[n] || {};
+      linhas.push([f.fatura, d.cte_fmt || n.padStart(6, "0"), d.cte_parceiro || "", d.notas_fiscais || "", d.destinatario || "",
+        [d.cidade_dest, d.uf_dest].filter(Boolean).join("/"),
+        String(d.emissao || "").replace(/^(\d{4})-(\d{2})-(\d{2})$/, "$3/$2/$1")].join("\t"));
+    }
+    const texto = linhas.join("\n");
+    let ok = false;
+    try { await navigator.clipboard.writeText(texto); ok = true; } catch (err) { /* tenta o jeito antigo */ }
+    if (!ok) {
+      const ta = document.createElement("textarea");
+      ta.value = texto; ta.style.position = "fixed"; ta.style.opacity = "0";
+      document.body.appendChild(ta); ta.select();
+      try { ok = document.execCommand("copy"); } catch (err) { ok = false; }
+      ta.remove();
+    }
+    b.textContent = ok ? "Copiado ✔ (cole no Excel)" : "Não consegui copiar";
+    setTimeout(() => { b.textContent = "Copiar lista"; }, 2500);
+    entrada.focus();
+  });
+
+  async function carregarDetalhes(f) {
+    try {
+      const resp = await fetch("/api/separar-faturas/detalhes", {
+        method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ cnpj_filial: f.cnpj_filial, ctes: [...f.ctes] }),
+      });
+      if (!resp.ok) return;
+      const r = await resp.json();
+      f.det = r.detalhes || {};
+      if (faturas.includes(f)) renderFaltam();
+    } catch (e) { /* a lista sai só com o nº do CT-e */ }
   }
 
   lista.addEventListener("click", e => {
@@ -58,8 +141,14 @@
         const r = await resp.json();
         if (!resp.ok) throw new Error(r.erro || "HTTP " + resp.status);
         const ja = faturas.findIndex(f => f.fatura === r.fatura && f.cnpj_filial === r.cnpj_filial);
-        const item = { ...r, ctes: new Set(r.ctes), cor: ja >= 0 ? faturas[ja].cor : proximaCor() };
+        const item = {
+          ...r, ctes: new Set(r.ctes), cor: ja >= 0 ? faturas[ja].cor : proximaCor(),
+          // Carregar a mesma fatura de novo não perde o que já foi bipado.
+          separados: new Set(ja >= 0 ? [...faturas[ja].separados].filter(n => r.ctes.includes(n)) : []),
+          det: ja >= 0 ? faturas[ja].det : {},
+        };
         if (ja >= 0) faturas[ja] = item; else faturas.push(item);
+        carregarDetalhes(item);
       } catch (e) {
         erros.push(arq.name + ": " + e.message);
       }
@@ -176,6 +265,20 @@
       return;
     }
 
+    // Marca como separado em cada fatura (antes ver se já tinha sido bipado).
+    let novos = 0;
+    for (const x of dentro) {
+      const n = semZeros(x.c.cte);
+      for (const f of x.fats) {
+        if (!f.separados.has(n)) { f.separados.add(n); novos++; }
+        if (!f.det[n] && x.c.cte_fmt) f.det[n] = x.c;
+      }
+    }
+    renderFaturas();
+    const repetido = novos === 0;
+    const restam = nas.map(f => (nas.length > 1 ? "fatura " + esc(f.fatura) + ": " : "") +
+      (f.ctes.size - f.separados.size ? "faltam " + (f.ctes.size - f.separados.size) : "completa ✔")).join(" · ");
+
     const det = dentro.map(x => linhaDetalhe(x.c, x.fats)).join("<hr>");
     let html;
     if (nas.length === 1) {
@@ -183,12 +286,16 @@
       tocar([[NOTAS[faturas.indexOf(f) % NOTAS.length], .12]]);
       html = '<div class="sf-rotulo">Fatura</div><div class="sf-numero">' + esc(f.fatura) + '</div><div class="sf-det">' + det + "</div>";
       if (dentro.length > 1) html += '<div class="sf-aviso">' + dentro.length + " CT-e nossos neste conhecimento</div>";
+      if (repetido) html += '<div class="sf-aviso">Já tinha sido bipado</div>';
+      html += '<div class="sf-det">' + restam + "</div>";
       mostrar(f.cor, html);
     } else {
       tocar([[700, .1], [500, .2]]);
       html = '<div class="sf-rotulo">Em mais de uma fatura</div><div class="sf-numero varias">' +
         nas.map(f => esc(f.fatura)).join(" + ") + '</div><div class="sf-det">' + det + "</div>" +
-        '<div class="sf-aviso">Mesmo conhecimento em ' + nas.length + " faturas — tirar cópia</div>";
+        '<div class="sf-aviso">Mesmo conhecimento em ' + nas.length + " faturas — tirar cópia</div>" +
+        (repetido ? '<div class="sf-aviso">Já tinha sido bipado</div>' : "") +
+        '<div class="sf-det">' + restam + "</div>";
       mostrar(COR_VARIAS, html);
     }
     const foraDelas = comFatura.length - dentro.length;
@@ -202,6 +309,11 @@
     const leitura = entrada.value.trim();
     entrada.value = "";
     if (leitura) processar(leitura);
+  });
+
+  // Avisa antes de sair da tela com bips feitos (nada fica gravado).
+  window.addEventListener("beforeunload", e => {
+    if (faturas.some(f => f.separados.size)) { e.preventDefault(); e.returnValue = ""; }
   });
 
   entrada.focus();
