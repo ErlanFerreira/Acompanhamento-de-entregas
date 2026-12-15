@@ -26,7 +26,7 @@ from sqlalchemy.orm import Session, defer, undefer
 
 from . import chave_cte, config, relatorios_bipagem, tipos_cte
 from . import agendamento, bloqueio_login, escopo, gdc, historico, medidor_banco, planilha_marca
-from . import painel_bips, painel_snapshot
+from . import painel_bips, painel_snapshot, separar_faturas
 from .db import get_db
 from .models import Bipagem, Carga, ConsultaItem, ConsultaJob, EmissaoCte, EmissaoRobo, Meta, ProtocoloFatura, TratativaComprovante, Usuario
 from .security import (
@@ -1085,6 +1085,40 @@ def api_emissoes_cancelar(emissao_id: int, db: Session = Depends(get_db)):
 @app.get("/bipagem", response_class=HTMLResponse, dependencies=[Depends(exigir_tela_page("bipagem"))])
 def bipagem_page(request: Request):
     return templates.TemplateResponse("bipagem.html", {"request": request, "active": "bipagem"})
+
+
+# ------------------------------------------------------ separar por fatura -----
+# Bipa o conhecimento (o nosso ou o DACTE do parceiro) e a tela diz em qual
+# fatura carregada ele entrou. Nada é gravado: as faturas ficam só na tela.
+
+_MAX_PDF_FATURA = 15 * 1024 * 1024
+
+
+@app.get("/separar-faturas", response_class=HTMLResponse, dependencies=[Depends(exigir_tela_page("bipagem"))])
+def separar_faturas_page(request: Request):
+    return templates.TemplateResponse("separar_faturas.html", {"request": request, "active": "separar_faturas"})
+
+
+@app.post("/api/separar-faturas/fatura", dependencies=[Depends(exigir_tela_api("bipagem"))])
+async def api_separar_faturas_ler_pdf(arquivo: UploadFile):
+    """Lê o PDF da fatura do GW e devolve o número e os CT-e dela (não grava)."""
+    conteudo = await arquivo.read()
+    if not conteudo or len(conteudo) > _MAX_PDF_FATURA:
+        return JSONResponse({"erro": "Arquivo vazio ou grande demais."}, status_code=400)
+    try:
+        fatura = await run_in_threadpool(separar_faturas.ler_fatura_pdf, conteudo)
+    except separar_faturas.FaturaIlegivel as exc:
+        return JSONResponse({"erro": f"{arquivo.filename}: {exc}"}, status_code=400)
+    fatura["arquivo"] = arquivo.filename
+    return fatura
+
+
+@app.post("/api/separar-faturas/consultar", dependencies=[Depends(exigir_tela_api("bipagem"))])
+def api_separar_faturas_consultar(request: Request, payload: dict, db: Session = Depends(get_db)):
+    """CT-e nossos que o documento bipado representa -- só consulta, não registra bip."""
+    raizes = {str(r)[:8] for r in (payload.get("clientes") or []) if str(r or "").isdigit()}
+    filiais = {str(f) for f in (payload.get("filiais") or []) if str(f or "").isdigit()}
+    return separar_faturas.consultar(db, str(payload.get("leitura") or ""), raizes, filiais, escopo_empresas(request))
 
 
 def _resultado_bipagem(db: Session, leitura: str, empresas: set[str] | None = None) -> dict:

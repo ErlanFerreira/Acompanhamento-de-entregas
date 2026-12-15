@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+{% block title %}Separar por fatura — Transrota{% endblock %}
+{% block head %}
+<style>
+  .sf-faturas { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  .sf-chip { display: inline-flex; align-items: center; gap: 8px; padding: 6px 6px 6px 12px; border-radius: 8px; color: #fff; font-size: 14px; }
+  .sf-chip b { font-size: 16px; }
+  .sf-chip button { background: #0003; color: #fff; border: none; border-radius: 6px; padding: 2px 8px; cursor: pointer; font-size: 13px; }
+  .sf-chip button:hover { background: #0005; }
+  .sf-carregar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+  .sf-msg { font-size: 13.5px; color: var(--text-secondary); }
+  .sf-msg.erro { color: var(--status-critical); }
+  .sf-painel { margin-top: 14px; min-height: 340px; border-radius: 14px; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 24px; border: 2px dashed var(--gridline); color: var(--text-secondary); }
+  .sf-painel.cheio { border: none; color: #fff; }
+  .sf-painel .sf-rotulo { font-size: 22px; letter-spacing: 1px; text-transform: uppercase; }
+  .sf-painel .sf-numero { font-size: 160px; font-weight: 800; line-height: 1.05; font-variant-numeric: tabular-nums; }
+  .sf-painel .sf-numero.varias { font-size: 96px; }
+  .sf-painel .sf-det { font-size: 17px; margin-top: 10px; line-height: 1.5; }
+  .sf-painel .sf-det hr { border: none; border-top: 1px solid #fff5; margin: 8px 0; }
+  .sf-painel .sf-aviso { margin-top: 12px; font-size: 19px; font-weight: 700; background: #0003; padding: 6px 14px; border-radius: 8px; }
+  @media (max-width: 700px) { .sf-painel .sf-numero { font-size: 96px; } .sf-painel .sf-numero.varias { font-size: 56px; } }
+</style>
+{% endblock %}
+{% block content %}
+<div class="viz-root" id="sf-root">
+  <header class="app-header">
+    <div>
+      <h1>Separar por fatura</h1>
+      <p>Carregue o PDF das faturas (relatório de fatura do GW) e bipe o conhecimento — o DACTE do parceiro ou o nosso. A tela mostra em qual fatura ele entrou, para separar os papéis. Nada é gravado: o bip aqui não conta como recebido e as faturas ficam só nesta tela.</p>
+    </div>
+    <button class="theme-toggle" id="theme-toggle" type="button">🌓 Alternar tema</button>
+  </header>
+
+  <section class="table-section" style="margin-bottom: 20px;">
+    <div class="sf-carregar">
+      <label class="btn-primary" for="sf-arquivos" style="cursor: pointer;">📄 Carregar faturas (PDF)</label>
+      <input type="file" id="sf-arquivos" accept="application/pdf,.pdf" multiple hidden>
+      <span class="sf-msg" id="sf-msg">Pode escolher vários PDFs de uma vez.</span>
+    </div>
+    <div class="sf-faturas" id="sf-faturas"></div>
+  </section>
+
+  <section class="table-section" style="margin-bottom: 20px;">
+    <label class="bip-label" for="sf-leitura">Código de barras do conhecimento</label>
+    <input type="text" id="sf-leitura" class="bip-input" autocomplete="off" inputmode="numeric"
+           placeholder="Bipe o DACTE (do parceiro ou o nosso) — ou digite o nº do CT-e e tecle Enter">
+    <div class="sf-painel" id="sf-painel"><div class="sf-rotulo">Carregue as faturas e bipe</div></div>
+  </section>
+</div>
+{% endblock %}
+{% block scripts %}
+<script src="/static/separar_faturas.js"></script>
+{% endblock %}

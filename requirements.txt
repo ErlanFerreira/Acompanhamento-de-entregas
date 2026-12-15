@@ -15,3 +15,5 @@ openpyxl==3.1.5
 # Sem o Pillow o openpyxl descarta as imagens ao abrir os modelos de
 # app/modelos/ -- os relatórios da Bipagem sairiam sem o logo.
 pillow==11.3.0
+# Leitura do PDF das faturas na tela "Separar por fatura".
+pypdf==6.16.2
