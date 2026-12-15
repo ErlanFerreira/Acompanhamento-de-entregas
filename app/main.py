@@ -1304,6 +1304,7 @@ def _protocolo_to_dict(p: ProtocoloFatura) -> dict:
         "tomador_id": p.tomador_id,
         "tomador_nome": p.tomador_nome,
         "quantidade": p.quantidade,
+        "fatura": p.fatura,
     }
 
 
@@ -1325,6 +1326,43 @@ def api_faturas_gerar_protocolo(request: Request, payload: dict, db: Session = D
         return JSONResponse({"erro": "Nenhum CT-e pendente de protocolo para esse tomador."}, status_code=404)
     chaves = [b.chave for b in db.query(Bipagem).filter(Bipagem.protocolo_id == protocolo.id)]
     return {**_protocolo_to_dict(protocolo), "chaves": chaves}
+
+
+@app.post("/api/bipagem/faturas/protocolos/por-fatura", dependencies=[Depends(exigir_tela_api("bipagem"))])
+async def api_faturas_protocolo_por_fatura(
+    request: Request, arquivo: UploadFile, tomador: str = Form(...), db: Session = Depends(get_db)
+):
+    """Gera o protocolo só com os CT-e pendentes do tomador que estão na
+    fatura (PDF do GW, o mesmo da tela "Separar por fatura") -- pra dividir
+    os comprovantes bipados de um cliente conforme as faturas dele. Os
+    pendentes que não estão na fatura continuam pendentes."""
+    conteudo = await arquivo.read()
+    if not conteudo or len(conteudo) > _MAX_PDF_FATURA:
+        return JSONResponse({"erro": f"{arquivo.filename}: arquivo vazio ou grande demais."}, status_code=400)
+    try:
+        fatura = await run_in_threadpool(separar_faturas.ler_fatura_pdf, conteudo)
+    except separar_faturas.FaturaIlegivel as exc:
+        return JSONResponse({"erro": f"{arquivo.filename}: {exc}"}, status_code=400)
+    rotulo = f"{fatura['fatura']}/{fatura['ano']}"
+
+    # Fatura de outro cliente: o sacado tem outra raiz de CNPJ.
+    raiz_tomador = tomador if tomador.isdigit() and len(tomador) == 8 else None
+    raiz_fatura = (fatura.get("cnpj_cliente") or "")[:8] or None
+    if raiz_tomador and raiz_fatura and raiz_fatura != raiz_tomador:
+        return JSONResponse({"erro": (
+            f"A fatura {rotulo} é de outro cliente (CNPJ {relatorios_bipagem.fmt_cnpj(fatura['cnpj_cliente'])})."
+        )}, status_code=400)
+
+    empresas = escopo_empresas(request)
+    protocolo = await run_in_threadpool(relatorios_bipagem.criar_protocolo_faturas, db, tomador, empresas, fatura)
+    resumo = await run_in_threadpool(relatorios_bipagem.resumo_fatura, db, fatura, protocolo.id if protocolo else None)
+    if not protocolo:
+        return JSONResponse({
+            "erro": f"Nenhum CT-e da fatura {rotulo} está pendente de protocolo para esse tomador.",
+            "fatura": rotulo, "resumo": resumo,
+        }, status_code=404)
+    chaves = [b.chave for b in db.query(Bipagem).filter(Bipagem.protocolo_id == protocolo.id)]
+    return {**_protocolo_to_dict(protocolo), "chaves": chaves, "resumo": resumo}
 
 
 def _protocolo_permitido(request: Request, db: Session, protocolo_id: int) -> bool:
@@ -1350,7 +1388,8 @@ def api_faturas_protocolo_arquivo(request: Request, protocolo_id: int, db: Sessi
     # `preservar_espacos` de novo: protocolos gerados antes dessa correção
     # ficaram guardados com o defeito que faz o Excel pedir pra reparar.
     arquivo = relatorios_bipagem.preservar_espacos(p.arquivo)
-    return _xlsx_response(arquivo, f"protocolo_faturas_{p.id}_{nome}_{data}.xlsx")
+    fatura = f"_fatura_{p.fatura.replace('/', '-')}" if p.fatura else ""
+    return _xlsx_response(arquivo, f"protocolo_faturas_{p.id}_{nome}{fatura}_{data}.xlsx")
 
 
 @app.delete("/api/bipagem/faturas/protocolos/{protocolo_id}", dependencies=[Depends(exigir_tela_api("bipagem"))])

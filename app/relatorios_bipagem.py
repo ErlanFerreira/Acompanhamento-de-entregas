@@ -817,20 +817,42 @@ def listar_protocolos(db: Session, empresas: set[str] | None, limite: int = 50) 
     )
 
 
-def criar_protocolo_faturas(db: Session, tomador: str, empresas: set[str] | None = None) -> ProtocoloFatura | None:
+def _e_cte_da_fatura(bip: Bipagem, numeros: set[int], filial: str | None) -> bool:
+    """A fatura do GW lista CT-e ("CTE 096047/1"), nunca minuta -- e CT-e e
+    minuta usam a mesma numeração na mesma filial."""
+    return (
+        bip.numero in numeros
+        and (not filial or bip.cnpj_filial == filial)
+        and serie_normalizada(bip.serie) != "M"
+    )
+
+
+def criar_protocolo_faturas(
+    db: Session, tomador: str, empresas: set[str] | None = None, fatura: dict | None = None
+) -> ProtocoloFatura | None:
     """Gera o protocolo com os CT-e pendentes do tomador e dá baixa neles.
-    Com `empresas` (analista), só leva os CT-e dessas empresas. Retorna
-    `None` se não houver pendentes."""
+    Com `empresas` (analista), só leva os CT-e dessas empresas. Com `fatura`
+    (lida do PDF por `separar_faturas.ler_fatura_pdf`), só os CT-e dela -- os
+    outros pendentes continuam pendentes. Retorna `None` se não houver
+    pendentes."""
     grupo = _pendentes_por_tomador(db, empresas).get(tomador)
     if not grupo:
         return None
+    bips_grupo = grupo["bips"]
+    rotulo_fatura = None
+    if fatura is not None:
+        numeros = {int(n) for n in fatura["ctes"]}
+        bips_grupo = [b for b in bips_grupo if _e_cte_da_fatura(b, numeros, fatura.get("cnpj_filial"))]
+        if not bips_grupo:
+            return None
+        rotulo_fatura = f"{fatura['fatura']}/{fatura['ano']}"
 
-    protocolo = ProtocoloFatura(tomador_id=tomador, tomador_nome=grupo["nome"], quantidade=0)
+    protocolo = ProtocoloFatura(tomador_id=tomador, tomador_nome=grupo["nome"], quantidade=0, fatura=rotulo_fatura)
     db.add(protocolo)
     db.flush()
     # Só marca os que continuam pendentes -- se outra pessoa gerou um
     # protocolo ao mesmo tempo, os que ela já pegou ficam de fora deste.
-    ids = [b.id for b in grupo["bips"]]
+    ids = [b.id for b in bips_grupo]
     db.query(Bipagem).filter(Bipagem.id.in_(ids), Bipagem.protocolo_id.is_(None)).update(
         {Bipagem.protocolo_id: protocolo.id}, synchronize_session=False
     )
@@ -847,6 +869,41 @@ def criar_protocolo_faturas(db: Session, tomador: str, empresas: set[str] | None
     protocolo.arquivo = gerar_protocolo_faturas(db, bips)
     db.commit()
     return protocolo
+
+
+def resumo_fatura(db: Session, fatura: dict, protocolo_id: int | None) -> dict:
+    """Como os CT-e da fatura ficaram: no protocolo gerado agora, já em outro
+    protocolo (bipados e faturados antes) ou ainda não bipados."""
+    numeros = {int(n) for n in fatura["ctes"]}
+    filial = fatura.get("cnpj_filial")
+    no_protocolo: set[int] = set()
+    outros: dict[int, int] = {}  # número do CT-e -> protocolo em que já está
+    bipados: set[int] = set()
+    lista = sorted(numeros)
+    for bloco in _em_blocos(lista):
+        q = db.query(Bipagem).filter(Bipagem.numero.in_(bloco))
+        if filial:
+            q = q.filter(Bipagem.cnpj_filial == filial)
+        for b in q:
+            if not _e_cte_da_fatura(b, numeros, filial):
+                continue
+            bipados.add(b.numero)
+            if protocolo_id is not None and b.protocolo_id == protocolo_id:
+                no_protocolo.add(b.numero)
+            elif b.protocolo_id is not None:
+                outros.setdefault(b.numero, b.protocolo_id)
+    pendentes_fora = bipados - no_protocolo - set(outros)
+    nao_bipados = sorted(numeros - bipados)
+    return {
+        "total_fatura": len(numeros),
+        "no_protocolo": len(no_protocolo),
+        "em_outro_protocolo": len(outros),
+        "outros_protocolos": sorted(set(outros.values())),
+        # Bipados e pendentes, mas fora do escopo do analista ou de outro tomador.
+        "pendentes_fora": len(pendentes_fora),
+        "nao_bipados": len(nao_bipados),
+        "nao_bipados_lista": [str(n).zfill(6) for n in nao_bipados],
+    }
 
 
 def desfazer_protocolo(db: Session, protocolo_id: int) -> bool:

@@ -95,6 +95,9 @@ class ProtocoloFatura(Base):
     tomador_nome = Column(String(255))
     quantidade = Column(Integer, default=0)
     arquivo = Column(LargeBinary, nullable=True)
+    # Fatura do GW ("17295/2026") quando o protocolo foi gerado só com os CT-e
+    # dela (PDF da fatura enviado na Emissão de Protocolo).
+    fatura = Column(String(30), nullable=True)
 
 
 class TratativaComprovante(Base):

@@ -32,6 +32,9 @@ _COLUNAS_ADICIONADAS = {
     "bipagens": {
         "protocolo_id": "INTEGER",
     },
+    "protocolos_fatura": {
+        "fatura": "VARCHAR(30)",
+    },
     "emissoes_cte": {
         "salvar_direto": "BOOLEAN DEFAULT FALSE",
         "executor": "VARCHAR(60)",

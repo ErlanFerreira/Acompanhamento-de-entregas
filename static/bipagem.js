@@ -289,7 +289,10 @@
           "<tr>" +
             "<td>" + esc(rotulo) + "</td>" +
             '<td class="num">' + esc(g.quantidade) + "</td>" +
-            '<td class="bip-acoes"><button class="btn-primary bip-gerar" type="button" data-tomador="' + esc(g.id) + '" data-nome="' + esc(g.nome) + '" data-qtd="' + esc(g.quantidade) + '">Gerar protocolo</button></td>' +
+            '<td class="bip-acoes">' +
+              '<button class="btn bip-por-fatura" type="button" data-tomador="' + esc(g.id) + '" data-nome="' + esc(g.nome) + '" title="Envie o PDF de uma ou mais faturas do GW: sai um protocolo por fatura, só com os CT-e dela">Por fatura (PDF)</button> ' +
+              '<button class="btn-primary bip-gerar" type="button" data-tomador="' + esc(g.id) + '" data-nome="' + esc(g.nome) + '" data-qtd="' + esc(g.quantidade) + '">Gerar protocolo</button>' +
+            '</td>' +
           "</tr>"
         );
       }).join("");
@@ -301,7 +304,7 @@
           "<tr>" +
             '<td class="num"><strong>' + esc(p.id) + "</strong></td>" +
             "<td>" + esc(fmtDataHora(p.criado_em)) + "</td>" +
-            "<td>" + esc(p.tomador_nome) + "</td>" +
+            "<td>" + esc(p.tomador_nome) + (p.fatura ? ' <span class="bip-tag" title="Só os CT-e desta fatura">Fatura ' + esc(p.fatura) + "</span>" : "") + "</td>" +
             '<td class="num">' + esc(p.quantidade) + "</td>" +
             '<td class="bip-acoes">' +
               '<button class="btn bip-baixar" type="button" data-id="' + esc(p.id) + '">Baixar</button> ' +
@@ -326,7 +329,65 @@
     render();
   }
 
+  // Protocolo por fatura: um PDF de fatura do GW por protocolo -- só os CT-e
+  // pendentes do tomador que estão na fatura; o resto continua pendente.
+  const inputFaturas = document.createElement("input");
+  inputFaturas.type = "file";
+  inputFaturas.accept = "application/pdf,.pdf";
+  inputFaturas.multiple = true;
+  inputFaturas.hidden = true;
+  document.body.appendChild(inputFaturas);
+  let faturaAlvo = null;
+
+  function textoResumo(r) {
+    const partes = [esc(r.no_protocolo) + " de " + esc(r.total_fatura) + " CT-e da fatura entraram"];
+    if (r.em_outro_protocolo) partes.push(esc(r.em_outro_protocolo) + " já estavam no protocolo nº " + esc(r.outros_protocolos.join(", ")));
+    if (r.pendentes_fora) partes.push(esc(r.pendentes_fora) + " bipados de outro tomador ou fora das suas empresas");
+    if (r.nao_bipados) {
+      const lista = r.nao_bipados_lista.slice(0, 30).join(", ") + (r.nao_bipados > 30 ? "…" : "");
+      partes.push('<span title="' + esc(r.nao_bipados_lista.join(", ")) + '">' + esc(r.nao_bipados) + " ainda não bipados (" + esc(lista) + ")</span>");
+    }
+    return partes.join(" · ");
+  }
+
+  inputFaturas.addEventListener("change", async function () {
+    const arquivos = Array.from(inputFaturas.files || []);
+    inputFaturas.value = "";
+    const alvo = faturaAlvo;
+    if (!arquivos.length || !alvo) return;
+    if (!confirm("Gerar " + arquivos.length + (arquivos.length > 1 ? " protocolos" : " protocolo") + " de " + alvo.nome +
+      ", um por fatura, só com os CT-e pendentes de cada fatura? Os que entrarem saem dos pendentes.")) return;
+    const linhas = [];
+    for (const arq of arquivos) {
+      mostrarFeedback("info", "Lendo " + esc(arq.name) + "…" + (linhas.length ? "<br>" + linhas.join("<br>") : ""));
+      const fd = new FormData();
+      fd.append("tomador", alvo.tomador);
+      fd.append("arquivo", arq);
+      try {
+        const resp = await fetch("/api/bipagem/faturas/protocolos/por-fatura", { method: "POST", credentials: "same-origin", body: fd });
+        const body = await resp.json();
+        if (!resp.ok) {
+          linhas.push("✗ " + esc(arq.name) + ": " + esc(body.erro || "HTTP " + resp.status) + (body.resumo ? " (" + textoResumo(body.resumo) + ")" : ""));
+          continue;
+        }
+        marcarFaturados(body.chaves, body.id);
+        linhas.push("✓ Fatura " + esc(body.fatura) + " → protocolo nº <strong>" + esc(body.id) + "</strong>: " + textoResumo(body.resumo));
+        await baixarProtocolo(body.id, alvo.botao);
+      } catch (e) {
+        linhas.push("✗ " + esc(arq.name) + ": " + esc(e.message));
+      }
+    }
+    mostrarFeedback(linhas.some(function (l) { return l.startsWith("✗"); }) ? "aviso" : "ok", linhas.join("<br>"));
+    await carregarFaturas();
+  });
+
   pendBody.addEventListener("click", async function (ev) {
+    const porFatura = ev.target.closest(".bip-por-fatura");
+    if (porFatura) {
+      faturaAlvo = { tomador: porFatura.dataset.tomador, nome: porFatura.dataset.nome, botao: porFatura };
+      inputFaturas.click();
+      return;
+    }
     const btn = ev.target.closest(".bip-gerar");
     if (!btn) return;
     const msg = "Gerar o protocolo de faturas de " + btn.dataset.nome + " com " + btn.dataset.qtd +
