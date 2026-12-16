@@ -264,16 +264,23 @@
   }
 
   // Bipando em sequência, atualiza a lista de pendentes uma vez só, 1,5 s depois do último
-  // bip (antes cada bip refazia a consulta inteira no banco). Bipar ou remover um bip só
-  // muda os pendentes; a lista de protocolos só muda ao gerar ou desfazer um protocolo.
+  // bip, e no máximo uma vez a cada 10 s (cada atualização lê os CT-e de todos os bips
+  // pendentes no banco). Bipar ou remover um bip só muda os pendentes; a lista de
+  // protocolos só muda ao gerar ou desfazer um protocolo.
+  const ESPERA_FATURAS_MS = 1500;
+  const INTERVALO_FATURAS_MS = 10000;
   let faturasTimer = null;
+  let faturasUltima = 0;
   function agendarFaturas() {
     clearTimeout(faturasTimer);
-    faturasTimer = setTimeout(function () { carregarFaturas(true); }, 1500);
+    const espera = Math.max(ESPERA_FATURAS_MS, faturasUltima + INTERVALO_FATURAS_MS - Date.now());
+    faturasTimer = setTimeout(function () { carregarFaturas(true); }, espera);
   }
 
   async function carregarFaturas(soPendentes) {
     clearTimeout(faturasTimer);
+    faturasTimer = null;
+    faturasUltima = Date.now();
     try {
       const [rp, rh] = await Promise.all([
         fetch("/api/bipagem/faturas/pendentes", { credentials: "same-origin" }),
@@ -390,6 +397,13 @@
     }
     const btn = ev.target.closest(".bip-gerar");
     if (!btn) return;
+    if (faturasTimer) {
+      // Há bips recentes ainda não somados na lista: atualiza antes de confirmar, para a
+      // quantidade do aviso ser a verdadeira.
+      await carregarFaturas(true);
+      mostrarFeedback("aviso", "A lista de pendentes foi atualizada com os últimos bips. Confira a quantidade e clique em Gerar protocolo de novo.");
+      return;
+    }
     const msg = "Gerar o protocolo de faturas de " + btn.dataset.nome + " com " + btn.dataset.qtd +
       " CT-e? Eles saem dos pendentes e não entram no próximo protocolo.";
     if (!confirm(msg)) return;

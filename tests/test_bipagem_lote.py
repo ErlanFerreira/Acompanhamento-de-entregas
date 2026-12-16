@@ -115,6 +115,28 @@ def test_faturas_pendentes_agrupa_por_tomador():
     assert [g["id"] for g in so_cliente] == ["11222333"]
 
 
+def test_pendentes_leem_so_as_colunas_necessarias_do_cte():
+    db, consultas = _cenario()
+    todos = db.query(Bipagem).order_by(Bipagem.id).all()
+    completo = rb.cargas_dos_bips(db, todos)
+    db.expire_all()
+    consultas.clear()
+    leve = rb.cargas_dos_bips(db, todos, leve=True)
+    sqls = [s for s in consultas if "FROM cargas" in s]
+    assert sqls and not any(
+        col in s for s in sqls for col in ("ocorrencia", "notas_fiscais", "endereco_consignatario", "destinatario")
+    ), sqls
+    # mesmas cargas e mesmos campos usados pela lista, sem consulta extra ao lê-los
+    consultas.clear()
+    for b in todos:
+        a, o = completo[b.id], leve[b.id]
+        assert (a.id if a else None) == (o.id if o else None)
+        if o:
+            assert (o.consignatario, o.cnpj_consignatario, o.remetente, o.serie) == (
+                a.consignatario, a.cnpj_consignatario, a.remetente, a.serie)
+    assert consultas == [], consultas
+
+
 def test_gerar_protocolo_continua_funcionando():
     db, _ = _cenario()
     p = rb.criar_protocolo_faturas(db, "11222333")

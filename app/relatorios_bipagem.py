@@ -24,7 +24,7 @@ from openpyxl.drawing.image import Image
 from openpyxl.worksheet.pagebreak import Break
 from openpyxl.formatting.formatting import ConditionalFormattingList
 from sqlalchemy import and_, func, or_
-from sqlalchemy.orm import Session, defer
+from sqlalchemy.orm import Session, defer, load_only
 
 from . import chave_cte
 from .escopo import carga_visivel, filtro_cargas
@@ -92,16 +92,32 @@ def _em_blocos(valores: list[str]):
         yield valores[i:i + _TAMANHO_LOTE]
 
 
-def buscar_cargas_em_lote(db: Session, lista_dados: list[dict]) -> list[Carga | None]:
+# Colunas do CT-e que a lista de pendentes usa: achar o CT-e (filial, número, série), o
+# tomador (nome e CNPJ), a visibilidade do analista (remetente) e o redespacho. Os campos
+# grandes (ocorrência, notas fiscais, endereço, destinatário...) ficam de fora -- acessar
+# um deles numa carga "leve" faria uma consulta extra por carga.
+_COLUNAS_CARGA_LEVES = (
+    Carga.id, Carga.cnpj_filial, Carga.cte, Carga.serie, Carga.emissao, Carga.remetente,
+    Carga.consignatario, Carga.cnpj_consignatario, Carga.cte_redespacho,
+)
+
+
+def _consulta_cargas(db: Session, leve: bool):
+    q = db.query(Carga)
+    return q.options(load_only(*_COLUNAS_CARGA_LEVES)) if leve else q
+
+
+def buscar_cargas_em_lote(db: Session, lista_dados: list[dict], leve: bool = False) -> list[Carga | None]:
     """O mesmo resultado de `buscar_carga` para cada item da lista, mas em poucas
-    consultas (uma por filial e bloco de 1.500 números) em vez de uma por item."""
+    consultas (uma por filial e bloco de 1.500 números) em vez de uma por item.
+    Com `leve`, traz só as colunas de `_COLUNAS_CARGA_LEVES`."""
     por_filial: dict[str | None, set[str]] = {}
     for d in lista_dados:
         por_filial.setdefault(d["cnpj_emitente"], set()).update(_candidatos_numero(d["numero"]))
     achadas: dict[tuple, list[Carga]] = {}
     for filial, candidatos in por_filial.items():
         for bloco in _em_blocos(sorted(candidatos)):
-            for c in db.query(Carga).filter(Carga.cnpj_filial == filial, Carga.cte.in_(bloco)):
+            for c in _consulta_cargas(db, leve).filter(Carga.cnpj_filial == filial, Carga.cte.in_(bloco)):
                 achadas.setdefault((c.cnpj_filial, c.cte), []).append(c)
     return [
         _escolher_carga(
@@ -136,14 +152,14 @@ def _buscar_por_redespacho(db: Session, dados: dict) -> Carga | None:
     return cargas[0] if cargas else None
 
 
-def _buscar_por_redespacho_em_lote(db: Session, lista_dados: list[dict]) -> list[Carga | None]:
+def _buscar_por_redespacho_em_lote(db: Session, lista_dados: list[dict], leve: bool = False) -> list[Carga | None]:
     """O mesmo resultado de `_buscar_por_redespacho` para cada item, em poucas consultas."""
     candidatos: set[str] = set()
     for d in lista_dados:
         candidatos |= _candidatos_numero(d["numero"])
     achadas: dict[str, list[Carga]] = {}
     for bloco in _em_blocos(sorted(candidatos)):
-        for c in db.query(Carga).filter(Carga.cte_redespacho.in_(bloco)):
+        for c in _consulta_cargas(db, leve).filter(Carga.cte_redespacho.in_(bloco)):
             achadas.setdefault(c.cte_redespacho, []).append(c)
     resultado = []
     for d in lista_dados:
@@ -278,11 +294,13 @@ def carga_do_bip(db: Session, bip: Bipagem) -> Carga | None:
         return None
 
 
-def cargas_dos_bips(db: Session, bips: list[Bipagem]) -> dict[int, Carga | None]:
+def cargas_dos_bips(db: Session, bips: list[Bipagem], leve: bool = False) -> dict[int, Carga | None]:
     """`carga_do_bip` de vários bips de uma vez, em poucas consultas (uma por filial
     em cada etapa) em vez de uma ou mais por bip. Mesmo resultado, mesma ordem de
     tentativas: documento gravado no bip; se não achar, a chave lida (nosso CT-e ou
-    minuta pelos dados dela, depois o CT-e do parceiro pelo redespacho)."""
+    minuta pelos dados dela, depois o CT-e do parceiro pelo redespacho).
+    Com `leve`, as cargas vêm só com as colunas de `_COLUNAS_CARGA_LEVES` (quem pede
+    só olha tomador, remetente e série)."""
     bips = list(bips)
 
     def dados_do_bip(bip: Bipagem) -> dict:
@@ -295,7 +313,7 @@ def cargas_dos_bips(db: Session, bips: list[Bipagem]) -> dict[int, Carga | None]
             "modelo": chave_cte.MODELO_MINUTA if minuta else chave_cte.MODELO_CTE,
         }
 
-    achados = dict(zip((b.id for b in bips), buscar_cargas_em_lote(db, [dados_do_bip(b) for b in bips])))
+    achados = dict(zip((b.id for b in bips), buscar_cargas_em_lote(db, [dados_do_bip(b) for b in bips], leve)))
 
     # Os que o documento gravado não achou: refaz pela chave lida.
     pela_chave: list[tuple[Bipagem, dict]] = []
@@ -316,11 +334,11 @@ def cargas_dos_bips(db: Session, bips: list[Bipagem]) -> dict[int, Carga | None]
         pela_chave.append((bip, dados))
 
     if pela_chave:
-        for (bip, _), carga in zip(pela_chave, buscar_cargas_em_lote(db, [d for _, d in pela_chave])):
+        for (bip, _), carga in zip(pela_chave, buscar_cargas_em_lote(db, [d for _, d in pela_chave], leve)):
             achados[bip.id] = carga
         parceiro = [(b, d) for b, d in pela_chave if achados[b.id] is None and d["modelo"] != chave_cte.MODELO_MINUTA]
         if parceiro:
-            for (bip, _), carga in zip(parceiro, _buscar_por_redespacho_em_lote(db, [d for _, d in parceiro])):
+            for (bip, _), carga in zip(parceiro, _buscar_por_redespacho_em_lote(db, [d for _, d in parceiro], leve)):
                 achados[bip.id] = carga
     return achados
 
@@ -735,7 +753,9 @@ def _pendentes_por_tomador(db: Session, empresas: set[str] | None = None) -> dic
         .order_by(Bipagem.bipado_em.asc())
         .all()
     )
-    cargas = cargas_dos_bips(db, bips)
+    # Aqui só interessam tomador e visibilidade do CT-e: carga "leve" (sem ocorrência,
+    # notas fiscais, endereços...), que era o grosso da transferência desta tela.
+    cargas = cargas_dos_bips(db, bips, leve=True)
     for bip in bips:
         carga = cargas[bip.id]
         if not carga_visivel(carga, empresas):

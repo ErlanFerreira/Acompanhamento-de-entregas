@@ -13,6 +13,8 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from sqlalchemy.orm import defer  # noqa: E402
+
 from app.db import SessionLocal, engine, engine_consultas  # noqa: E402
 from app.models import ConsultaItem, ConsultaJob  # noqa: E402
 from app.scrape import TEXTOS_SEM_RESULTADO, consultar_notas_fiscais, nomes_conferem  # noqa: E402
@@ -94,7 +96,8 @@ def main(job_id: int):
         print("::notice title=Banco das consultas::usando o banco separado das consultas.")
     db = SessionLocal()
     try:
-        job = db.query(ConsultaJob).filter(ConsultaJob.id == job_id).first()
+        # Sem o .xlsx original: o robô só atualiza o andamento e os itens.
+        job = db.query(ConsultaJob).options(defer(ConsultaJob.arquivo_original)).filter(ConsultaJob.id == job_id).first()
         if not job:
             print(f"Job {job_id} não encontrado.")
             return
@@ -177,7 +180,7 @@ def main(job_id: int):
         resumo = " ".join(str(exc).split())[:900]
         print(f"::error title=Consulta {job_id} falhou::{resumo}")
         db.rollback()
-        job = db.query(ConsultaJob).filter(ConsultaJob.id == job_id).first()
+        job = db.query(ConsultaJob).options(defer(ConsultaJob.arquivo_original)).filter(ConsultaJob.id == job_id).first()
         if job:
             job.status = "erro"
             job.erro_mensagem = str(exc)[:490]

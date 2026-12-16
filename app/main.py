@@ -1505,10 +1505,18 @@ _MINUTOS_MAX_PENDENTE = 20
 _MINUTOS_MAX_SEM_SINAL = 15
 
 
+def _jobs_sem_arquivo(db: Session):
+    """Consulta de ConsultaJob sem o .xlsx original (`arquivo_original`, dezenas
+    de KB por linha): a lista e o acompanhamento (a cada 6 s) só precisam do
+    resumo, e carregar o arquivo de 30 consultas a cada abertura era o que
+    mais gastava transferência do banco das consultas."""
+    return db.query(ConsultaJob).options(defer(ConsultaJob.arquivo_original))
+
+
 def _expirar_jobs_sem_iniciar(db: Session) -> None:
     limite = datetime.datetime.utcnow() - datetime.timedelta(minutes=_MINUTOS_MAX_PENDENTE)
     expirados = (
-        db.query(ConsultaJob)
+        _jobs_sem_arquivo(db)
         .filter(ConsultaJob.status == "pendente", ConsultaJob.criado_em < limite)
         .all()
     )
@@ -1520,7 +1528,7 @@ def _expirar_jobs_sem_iniciar(db: Session) -> None:
         )
     limite_sinal = datetime.datetime.utcnow() - datetime.timedelta(minutes=_MINUTOS_MAX_SEM_SINAL)
     parados = (
-        db.query(ConsultaJob)
+        _jobs_sem_arquivo(db)
         .filter(ConsultaJob.status == "processando", ConsultaJob.ultimo_sinal < limite_sinal)
         .all()
     )
@@ -1553,14 +1561,14 @@ def _job_to_dict(job: ConsultaJob) -> dict:
 @app.get("/api/consultas", dependencies=[Depends(exigir_tela_api("consultas"))])
 def api_consultas_list(db: Session = Depends(get_db)):
     _expirar_jobs_sem_iniciar(db)
-    jobs = db.query(ConsultaJob).order_by(ConsultaJob.criado_em.desc()).limit(30).all()
+    jobs = _jobs_sem_arquivo(db).order_by(ConsultaJob.criado_em.desc()).limit(30).all()
     return {"jobs": [_job_to_dict(j) for j in jobs]}
 
 
 @app.get("/api/consultas/{job_id}", dependencies=[Depends(exigir_tela_api("consultas"))])
 def api_consultas_status(job_id: int, db: Session = Depends(get_db)):
     _expirar_jobs_sem_iniciar(db)
-    job = db.query(ConsultaJob).filter(ConsultaJob.id == job_id).first()
+    job = _jobs_sem_arquivo(db).filter(ConsultaJob.id == job_id).first()
     if not job:
         return JSONResponse({"erro": "Job não encontrado."}, status_code=404)
     return _job_to_dict(job)
@@ -1568,7 +1576,7 @@ def api_consultas_status(job_id: int, db: Session = Depends(get_db)):
 
 @app.delete("/api/consultas/{job_id}", dependencies=[Depends(exigir_tela_api("consultas"))])
 def api_consultas_delete(job_id: int, db: Session = Depends(get_db)):
-    job = db.query(ConsultaJob).filter(ConsultaJob.id == job_id).first()
+    job = _jobs_sem_arquivo(db).filter(ConsultaJob.id == job_id).first()
     if not job:
         return JSONResponse({"erro": "Job não encontrado."}, status_code=404)
     db.query(ConsultaItem).filter(ConsultaItem.job_id == job_id).delete()
