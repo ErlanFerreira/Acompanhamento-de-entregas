@@ -138,7 +138,8 @@
         '<span class="sf-conta">' + (falta.length ? "faltam <b>" + falta.length + "</b> de " + f.ctes.size : "completa ✔") + "</span>" +
         '<span class="sf-barra"><span style="width:' + pct + "%;background:" + f.cor + '"></span></span>' +
         (f.criado_por ? '<span class="sf-conta">aberta por ' + esc(f.criado_por) + (f.criado_em ? " em " + esc(f.criado_em) : "") + "</span>" : "") +
-        (falta.length ? '<button type="button" class="btn" data-copiar="' + i + '">Copiar lista</button>' : "") +
+        (falta.length ? '<button type="button" class="btn" data-excel="' + i + '">Baixar Excel</button>' +
+          '<button type="button" class="btn" data-copiar="' + i + '" style="margin-left:0">Copiar lista</button>' : "") +
         "</summary>" + corpo + "</details>";
     }).join("");
   }
@@ -149,7 +150,54 @@
     if (d.open) abertas.add(d.dataset.k); else abertas.delete(d.dataset.k);
   }, true);
 
+  // Planilha (.xlsx no padrão Transrota) com os CT-e que faltam -- de uma fatura ou de todas.
+  const iso = d => /^\d{4}-\d{2}-\d{2}/.test(String(d || "")) ? String(d).slice(0, 10) : "";
+  function baixarFaltantes(lista) {
+    const linhas = [];
+    for (const f of lista) {
+      for (const n of faltantes(f)) {
+        const d = f.det[n] || {};
+        linhas.push([f.fatura, d.cte_fmt || n.padStart(6, "0"), d.cte_parceiro || "", d.notas_fiscais || "",
+          d.destinatario || "", d.cidade_dest || "", d.uf_dest || "", iso(d.emissao)]);
+      }
+    }
+    if (!linhas.length) { avisar("Não falta nenhum CT-e."); return; }
+    const hoje = new Date().toLocaleDateString("pt-BR").replace(/\//g, "-");
+    const nomes = lista.map(f => f.fatura).join("_");
+    const colunas = ["Fatura", "CT-e nosso", "CT-e parceiro", "NF", "Destinatário", "Cidade", "UF", "Emissão"];
+    baixarPlanilha({
+      nome: "faltantes_fatura_" + nomes + "_" + hoje,
+      titulo: "CT-e faltando separar",
+      subtitulo: "Fatura" + (lista.length > 1 ? "s " : " ") + lista.map(f => f.fatura).join(", "),
+      aba: "Faltantes",
+      info: [["Faltam:", linhas.length + " de " + lista.reduce((t, f) => t + f.ctes.size, 0) + " CT-e"]],
+      colunas: [
+        { t: "Fatura", w: 10, tipo: "centro" }, { t: "CT-e nosso", w: 12, tipo: "centro" }, { t: "CT-e parceiro", w: 14, tipo: "centro" },
+        { t: "NF", w: 22 }, { t: "Destinatário", w: 40 }, { t: "Cidade", w: 22 }, { t: "UF", w: 6, tipo: "centro" },
+        { t: "Emissão", w: 12, tipo: "data" },
+      ],
+      linhas,
+    }, () => {
+      // Sem o servidor: CSV que o Excel abre.
+      const csv = [colunas.join(";")].concat(linhas.map(l => l.map((v, i) =>
+        '"' + String(i === 7 ? String(v).replace(/^(\d{4})-(\d{2})-(\d{2})$/, "$3/$2/$1") : v).replace(/"/g, '""') + '"').join(";"))).join("\r\n");
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob(["\ufeff" + csv], { type: "text/csv;charset=utf-8" }));
+      a.download = "faltantes_fatura_" + nomes + "_" + hoje + ".csv";
+      document.body.appendChild(a); a.click(); a.remove();
+    });
+  }
+
+  document.getElementById("sf-excel-todas").addEventListener("click", () => { baixarFaltantes(faturas); entrada.focus(); });
+
   faltamDiv.addEventListener("click", async e => {
+    const bx = e.target.closest("button[data-excel]");
+    if (bx) {
+      e.preventDefault();
+      baixarFaltantes([faturas[Number(bx.dataset.excel)]]);
+      entrada.focus();
+      return;
+    }
     const b = e.target.closest("button[data-copiar]");
     if (!b) return;
     e.preventDefault();

@@ -58,12 +58,16 @@
   </section>
 
   <section class="table-section" id="sf-faltam-sec" style="margin-bottom: 20px;" hidden>
-    <h2 style="margin: 0; font-size: 17px;">O que falta separar</h2>
+    <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+      <h2 style="margin: 0; font-size: 17px;">O que falta separar</h2>
+      <button type="button" class="btn" id="sf-excel-todas" style="margin-left: auto;">📥 Baixar Excel (todas as faturas)</button>
+    </div>
     <p class="sf-msg" style="margin: 4px 0 0;">Cada bip que acha a fatura marca o CT-e como separado. A contagem fica salva no painel até clicar em <b>Finalizar</b> na fatura. Os bips de quem estiver separando junto aparecem aqui sozinhos.</p>
     <div id="sf-faltam"></div>
   </section>
 </div>
 {% endblock %}
 {% block scripts %}
+<script src="/static/planilha.js"></script>
 <script src="/static/separar_faturas.js"></script>
 {% endblock %}
