@@ -1,6 +1,7 @@
-// Separar por fatura: carrega os PDFs das faturas (lidos no servidor, sem
+// Separar CTE / Fatura: carrega os PDFs das faturas (lidos no servidor, sem
 // gravar) e, a cada bip, mostra em qual fatura o conhecimento entrou.
-// Tudo fica só na memória desta tela.
+// As faturas e os CT-e já bipados ficam salvos neste navegador (localStorage)
+// até a fatura ser finalizada -- nada vai para o banco.
 (function () {
   "use strict";
 
@@ -19,6 +20,29 @@
   //  separados: Set (CT-e já bipados), det: {cte: detalhes da base}}
   let faturas = [];
   const abertas = new Set();  // faturas com a lista de faltantes aberta
+
+  const CHAVE_SALVO = "separarFaturas.v1";
+
+  function salvar() {
+    try {
+      localStorage.setItem(CHAVE_SALVO, JSON.stringify(faturas.map(f => ({
+        fatura: f.fatura, ano: f.ano, cnpj_filial: f.cnpj_filial, cnpj_cliente: f.cnpj_cliente,
+        arquivo: f.arquivo, cor: f.cor, ctes: [...f.ctes], separados: [...f.separados],
+      }))));
+    } catch (e) {
+      avisar("Não consegui salvar neste navegador -- se recarregar a página, a contagem se perde.", true);
+    }
+  }
+
+  function restaurar() {
+    let salvas = [];
+    try { salvas = JSON.parse(localStorage.getItem(CHAVE_SALVO) || "[]"); } catch (e) { salvas = []; }
+    if (!Array.isArray(salvas)) return;
+    faturas = salvas.filter(f => f && f.fatura && Array.isArray(f.ctes)).map(f => ({
+      ...f, ctes: new Set(f.ctes), separados: new Set(f.separados || []), det: {},
+    }));
+    faturas.forEach(carregarDetalhes);
+  }
 
   const esc = s => String(s == null ? "" : s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
   const semZeros = s => String(s).replace(/^0+/, "") || "0";
@@ -41,7 +65,7 @@
       const falta = f.ctes.size - f.separados.size;
       return '<span class="sf-chip" style="background:' + f.cor + '">Fatura <b>' + esc(f.fatura) + '</b> · ' +
         f.separados.size + ' de ' + f.ctes.size + ' <span class="sf-falta">' + (falta ? "faltam " + falta : "completa ✔") +
-        '</span><button type="button" data-i="' + i + '" title="Tirar esta fatura">✕</button></span>';
+        '</span><button type="button" data-i="' + i + '" title="Finalizar: tira a fatura da tela e apaga a contagem salva">Finalizar</button></span>';
     }).join("");
     renderFaltam();
   }
@@ -122,8 +146,16 @@
   lista.addEventListener("click", e => {
     const b = e.target.closest("button[data-i]");
     if (!b) return;
-    faturas.splice(Number(b.dataset.i), 1);
+    const f = faturas[Number(b.dataset.i)];
+    const falta = f.ctes.size - f.separados.size;
+    const pergunta = falta
+      ? "Ainda faltam " + falta + " CT-e na fatura " + f.fatura + ".\nFinalizar mesmo assim? A contagem dela será apagada."
+      : "Finalizar a fatura " + f.fatura + "? Ela sai da tela e a contagem salva é apagada.";
+    if (!confirm(pergunta)) { entrada.focus(); return; }
+    faturas.splice(faturas.indexOf(f), 1);
+    salvar();
     renderFaturas();
+    avisar("Fatura " + f.fatura + " finalizada.");
     entrada.focus();
   });
 
@@ -153,6 +185,7 @@
         erros.push(arq.name + ": " + e.message);
       }
     }
+    salvar();
     renderFaturas();
     if (erros.length) avisar(erros.join(" | "), true);
     else avisar(faturas.length ? "Pronto. Pode bipar." : "Pode escolher vários PDFs de uma vez.");
@@ -274,6 +307,7 @@
         if (!f.det[n] && x.c.cte_fmt) f.det[n] = x.c;
       }
     }
+    if (novos) salvar();
     renderFaturas();
     const repetido = novos === 0;
     const restam = nas.map(f => (nas.length > 1 ? "fatura " + esc(f.fatura) + ": " : "") +
@@ -311,10 +345,10 @@
     if (leitura) processar(leitura);
   });
 
-  // Avisa antes de sair da tela com bips feitos (nada fica gravado).
-  window.addEventListener("beforeunload", e => {
-    if (faturas.some(f => f.separados.size)) { e.preventDefault(); e.returnValue = ""; }
-  });
-
+  restaurar();
+  if (faturas.length) {
+    renderFaturas();
+    avisar("Faturas em andamento recuperadas (" + faturas.map(f => f.fatura).join(", ") + "). Pode continuar bipando.");
+  }
   entrada.focus();
 })();
