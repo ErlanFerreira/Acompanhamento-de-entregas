@@ -1,18 +1,177 @@
-"""Separar por fatura: bipa o conhecimento (o nosso ou o DACTE do parceiro)
+"""Separar CTE / Fatura: bipa o conhecimento (o nosso ou o DACTE do parceiro)
 e a tela diz em qual fatura carregada ele entrou, pra separar os papéis.
 
-Nada é gravado: as faturas (PDF do GW, relatório de fatura "Modelo 10") são
-lidas na hora e ficam só na tela; o bip só consulta a base sincronizada.
+As faturas carregadas (PDF do GW, relatório de fatura "Modelo 10") e os CT-e
+já bipados de cada uma ficam no banco (o mesmo dos protocolos) até alguém
+finalizar a fatura -- assim outra pessoa continua de onde parou. O bip daqui
+não conta como recebido (não mexe na Bipagem).
 """
 from __future__ import annotations
 
+import datetime
 import io
+import json
 import re
+import threading
 
+from sqlalchemy import Column, DateTime, Integer, String, Text, UniqueConstraint
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from . import chave_cte, escopo, relatorios_bipagem
+from .db import Base, engine_da_tabela
 from .models import Carga
+
+BRASILIA = datetime.timezone(datetime.timedelta(hours=-3))
+
+
+class SeparacaoFatura(Base):
+    """Uma fatura carregada na tela, aberta até alguém clicar em Finalizar."""
+
+    __tablename__ = "separacao_faturas"
+
+    id = Column(Integer, primary_key=True)
+    fatura = Column(String(20), nullable=False, index=True)  # "17295"
+    ano = Column(String(4))
+    cnpj_filial = Column(String(14), nullable=True)
+    cnpj_cliente = Column(String(14), nullable=True)
+    arquivo = Column(String(255))
+    ctes = Column(Text, nullable=False)  # JSON: números sem zeros à esquerda
+    criado_em = Column(DateTime)
+    criado_por = Column(String(120))
+    finalizada_em = Column(DateTime, nullable=True, index=True)
+    finalizada_por = Column(String(120), nullable=True)
+
+
+class SeparacaoCte(Base):
+    """Um CT-e da fatura já bipado (separado)."""
+
+    __tablename__ = "separacao_ctes"
+    __table_args__ = (UniqueConstraint("fatura_id", "cte", name="uq_separacao_ctes_fatura_cte"),)
+
+    id = Column(Integer, primary_key=True)
+    fatura_id = Column(Integer, nullable=False, index=True)
+    cte = Column(String(12), nullable=False)
+    bipado_em = Column(DateTime)
+    bipado_por = Column(String(120))
+
+
+_TABELAS = [SeparacaoFatura.__table__, SeparacaoCte.__table__]
+_tabelas_ok = False
+_trava = threading.Lock()
+
+
+def garantir_tabelas() -> None:
+    """Cria as duas tabelas (uma vez por processo) -- na Vercel a subida do app
+    pode não rodar o create_all."""
+    global _tabelas_ok
+    if _tabelas_ok:
+        return
+    with _trava:
+        if not _tabelas_ok:
+            Base.metadata.create_all(bind=engine_da_tabela(SeparacaoFatura.__tablename__), tables=_TABELAS)
+            _tabelas_ok = True
+
+
+def _agora() -> datetime.datetime:
+    return datetime.datetime.now(BRASILIA).replace(tzinfo=None)
+
+
+def _fmt_hora(d: datetime.datetime | None) -> str | None:
+    return d.strftime("%d/%m/%Y %H:%M") if d else None
+
+
+def _fatura_dict(f: SeparacaoFatura, separados: list[str], com_ctes: bool = True) -> dict:
+    saida = {
+        "id": f.id, "fatura": f.fatura, "ano": f.ano, "cnpj_filial": f.cnpj_filial,
+        "cnpj_cliente": f.cnpj_cliente, "arquivo": f.arquivo,
+        "criado_por": f.criado_por, "criado_em": _fmt_hora(f.criado_em),
+        "separados": separados,
+    }
+    if com_ctes:
+        saida["ctes"] = json.loads(f.ctes or "[]")
+    return saida
+
+
+def listar_abertas(db: Session, com_ctes: bool = True) -> list[dict]:
+    """Faturas ainda não finalizadas, com os CT-e já bipados de cada uma."""
+    garantir_tabelas()
+    faturas = db.query(SeparacaoFatura).filter(SeparacaoFatura.finalizada_em.is_(None)).order_by(SeparacaoFatura.id).all()
+    if not faturas:
+        return []
+    separados: dict[int, list[str]] = {f.id: [] for f in faturas}
+    for fid, cte in db.query(SeparacaoCte.fatura_id, SeparacaoCte.cte).filter(SeparacaoCte.fatura_id.in_(list(separados))):
+        separados[fid].append(cte)
+    return [_fatura_dict(f, separados[f.id], com_ctes) for f in faturas]
+
+
+def abrir_fatura(db: Session, dados: dict, quem: str) -> int:
+    """Grava a fatura lida do PDF (ou atualiza a lista de CT-e, se a mesma
+    fatura da mesma filial já está aberta -- os bips dela continuam)."""
+    garantir_tabelas()
+    ctes = [str(int(n)) for n in dados.get("ctes") or [] if str(n).isdigit() and int(n) > 0]
+    ctes = list(dict.fromkeys(ctes))
+    consulta = db.query(SeparacaoFatura).filter(
+        SeparacaoFatura.finalizada_em.is_(None), SeparacaoFatura.fatura == str(dados["fatura"]))
+    filial = dados.get("cnpj_filial")
+    consulta = consulta.filter(SeparacaoFatura.cnpj_filial == filial) if filial else consulta.filter(
+        SeparacaoFatura.cnpj_filial.is_(None))
+    f = consulta.first()
+    if f is None:
+        f = SeparacaoFatura(fatura=str(dados["fatura"]), cnpj_filial=filial, criado_em=_agora(), criado_por=quem[:120])
+        db.add(f)
+    f.ano = dados.get("ano")
+    f.cnpj_cliente = dados.get("cnpj_cliente") or f.cnpj_cliente
+    f.arquivo = (dados.get("arquivo") or f.arquivo or "")[:255]
+    f.ctes = json.dumps(ctes)
+    db.commit()
+    return f.id
+
+
+def marcar(db: Session, marcas: list[dict], quem: str) -> list[dict]:
+    """Marca CT-e como separados. Para cada um diz se é novo ou quem já tinha
+    bipado (outra pessoa pode estar bipando a mesma fatura)."""
+    garantir_tabelas()
+    pares = []
+    for m in marcas:
+        try:
+            fid, cte = int(m.get("fatura_id")), str(int(str(m.get("cte"))))
+        except (TypeError, ValueError):
+            continue
+        if (fid, cte) not in pares:
+            pares.append((fid, cte))
+    if not pares:
+        return []
+    abertas = {f.id for f in db.query(SeparacaoFatura.id).filter(
+        SeparacaoFatura.id.in_({fid for fid, _ in pares}), SeparacaoFatura.finalizada_em.is_(None))}
+    saida = []
+    for fid, cte in pares:
+        if fid not in abertas:
+            saida.append({"fatura_id": fid, "cte": cte, "erro": "fatura finalizada"})
+            continue
+        ja = db.query(SeparacaoCte).filter(SeparacaoCte.fatura_id == fid, SeparacaoCte.cte == cte).first()
+        if ja is None:
+            db.add(SeparacaoCte(fatura_id=fid, cte=cte, bipado_em=_agora(), bipado_por=quem[:120]))
+            try:
+                db.commit()
+                saida.append({"fatura_id": fid, "cte": cte, "novo": True})
+                continue
+            except IntegrityError:  # outra pessoa bipou no mesmo instante
+                db.rollback()
+                ja = db.query(SeparacaoCte).filter(SeparacaoCte.fatura_id == fid, SeparacaoCte.cte == cte).first()
+        saida.append({"fatura_id": fid, "cte": cte, "novo": False,
+                      "bipado_por": ja.bipado_por if ja else None, "bipado_em": _fmt_hora(ja.bipado_em) if ja else None})
+    return saida
+
+
+def finalizar(db: Session, fatura_id: int, quem: str) -> bool:
+    garantir_tabelas()
+    f = db.query(SeparacaoFatura).filter(SeparacaoFatura.id == fatura_id, SeparacaoFatura.finalizada_em.is_(None)).first()
+    if f is None:
+        return False
+    f.finalizada_em, f.finalizada_por = _agora(), quem[:120]
+    db.commit()
+    return True
 
 
 class FaturaIlegivel(ValueError):

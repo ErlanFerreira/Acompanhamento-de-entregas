@@ -83,6 +83,9 @@ _ENGINE_DA_TABELA = {
     "tratativas_comprovante": engine_tratativas,
     "bipagens": engine_comprovantes,
     "protocolos_fatura": engine_protocolos,
+    # Tela Separar CTE / Fatura (faturas abertas e CT-e já bipados nelas).
+    "separacao_faturas": engine_protocolos,
+    "separacao_ctes": engine_protocolos,
     "emissoes_cte": engine_emissao,
     "emissao_robos": engine_emissao,
     "emissao_leituras": engine_emissao,

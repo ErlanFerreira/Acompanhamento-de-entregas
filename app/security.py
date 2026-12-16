@@ -158,6 +158,7 @@ TELAS = [
     ("gdc", "Controle GDC", "/gdc", True),
     ("consultas", "Consulta de Notas", "/consultas", True),
     ("bipagem", "Emissão de Protocolo", "/bipagem", True),
+    ("separar_faturas", "Separar CTE / Fatura", "/separar-faturas", False),
     ("emissao", "Emissão de CT-e", "/emissao", False),
     ("agendamento", "Agendamento de Entregas", "/agendamento", False),
     ("sac", "Portal SAC", None, False),  # atalho externo no menu

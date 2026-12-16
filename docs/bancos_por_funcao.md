@@ -23,7 +23,7 @@ Secrets e `.env`) e o que cada um guarda:
 | `sac-painel` | `PAINEL_DATABASE_URL` | `painel_snapshots` | principal |
 | `sac-historico` | `HISTORICO_DATABASE_URL` | `historico_dia`, `historico_tomador` | principal |
 | `sac-comprovantes` | `COMPROVANTES_DATABASE_URL` | `bipagens`, `tratativas_comprovante` | bips: `BIP_DATABASE_URL` ou principal; tratativas: `sac-consultas` |
-| `sac-protocolos` | `PROTOCOLOS_DATABASE_URL` | `protocolos_fatura` (com o arquivo) | `BIP_DATABASE_URL` ou principal |
+| `sac-protocolos` | `PROTOCOLOS_DATABASE_URL` | `protocolos_fatura` (com o arquivo), `separacao_faturas` e `separacao_ctes` (tela Separar CTE / Fatura) | `BIP_DATABASE_URL` ou principal |
 | `sac-usuarios` | `USUARIOS_DATABASE_URL` | `usuarios`, `tentativas_login` | `sac-consultas` |
 | `sac-agendamento` | `AGENDAMENTO_DATABASE_URL` | `agendamentos_entrega` | `sac-consultas` |
 | `sac-emissao` | `EMISSAO_DATABASE_URL` | `emissoes_cte`, `emissao_robos`, `emissao_leituras` | `sac-consultas` |

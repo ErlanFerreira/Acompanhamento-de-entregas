@@ -1087,21 +1087,33 @@ def bipagem_page(request: Request):
     return templates.TemplateResponse("bipagem.html", {"request": request, "active": "bipagem"})
 
 
-# ------------------------------------------------------ separar por fatura -----
+# ------------------------------------------------------ separar CT-e / fatura --
 # Bipa o conhecimento (o nosso ou o DACTE do parceiro) e a tela diz em qual
-# fatura carregada ele entrou. Nada é gravado: as faturas ficam só na tela.
+# fatura carregada ele entrou. As faturas abertas e os CT-e já bipados ficam no
+# banco até alguém finalizar a fatura (outra pessoa continua de onde parou).
 
 _MAX_PDF_FATURA = 15 * 1024 * 1024
 
 
-@app.get("/separar-faturas", response_class=HTMLResponse, dependencies=[Depends(exigir_tela_page("bipagem"))])
+def _quem_separa(request: Request) -> str:
+    u = usuario_logado(request)
+    return (u.get("nome") or u.get("login") or "Analista") if u else "Supervisor"
+
+
+@app.get("/separar-faturas", response_class=HTMLResponse, dependencies=[Depends(exigir_tela_page("separar_faturas"))])
 def separar_faturas_page(request: Request):
     return templates.TemplateResponse("separar_faturas.html", {"request": request, "active": "separar_faturas"})
 
 
-@app.post("/api/separar-faturas/fatura", dependencies=[Depends(exigir_tela_api("bipagem"))])
-async def api_separar_faturas_ler_pdf(arquivo: UploadFile):
-    """Lê o PDF da fatura do GW e devolve o número e os CT-e dela (não grava)."""
+@app.get("/api/separar-faturas/abertas", dependencies=[Depends(exigir_tela_api("separar_faturas"))])
+def api_separar_faturas_abertas(db: Session = Depends(get_db), ctes: int = 1):
+    """Faturas abertas e os CT-e já bipados (ctes=0: sem a lista de CT-e de cada uma)."""
+    return {"faturas": separar_faturas.listar_abertas(db, com_ctes=bool(ctes))}
+
+
+@app.post("/api/separar-faturas/fatura", dependencies=[Depends(exigir_tela_api("separar_faturas"))])
+async def api_separar_faturas_ler_pdf(request: Request, arquivo: UploadFile, db: Session = Depends(get_db)):
+    """Lê o PDF da fatura do GW e deixa a fatura aberta para separação."""
     conteudo = await arquivo.read()
     if not conteudo or len(conteudo) > _MAX_PDF_FATURA:
         return JSONResponse({"erro": "Arquivo vazio ou grande demais."}, status_code=400)
@@ -1110,10 +1122,38 @@ async def api_separar_faturas_ler_pdf(arquivo: UploadFile):
     except separar_faturas.FaturaIlegivel as exc:
         return JSONResponse({"erro": f"{arquivo.filename}: {exc}"}, status_code=400)
     fatura["arquivo"] = arquivo.filename
+    fatura["id"] = await run_in_threadpool(separar_faturas.abrir_fatura, db, fatura, _quem_separa(request))
     return fatura
 
 
-@app.post("/api/separar-faturas/consultar", dependencies=[Depends(exigir_tela_api("bipagem"))])
+@app.post("/api/separar-faturas/importar", dependencies=[Depends(exigir_tela_api("separar_faturas"))])
+def api_separar_faturas_importar(request: Request, payload: dict, db: Session = Depends(get_db)):
+    """Contagem que estava salva só no navegador (versão anterior da tela) -> banco."""
+    if not str(payload.get("fatura") or "").isdigit() or not isinstance(payload.get("ctes"), list):
+        return JSONResponse({"erro": "Fatura inválida."}, status_code=400)
+    quem = _quem_separa(request)
+    fid = separar_faturas.abrir_fatura(db, payload, quem)
+    separar_faturas.marcar(db, [{"fatura_id": fid, "cte": c} for c in (payload.get("separados") or [])][:5000], quem)
+    return {"id": fid}
+
+
+@app.post("/api/separar-faturas/marcar", dependencies=[Depends(exigir_tela_api("separar_faturas"))])
+def api_separar_faturas_marcar(request: Request, payload: dict, db: Session = Depends(get_db)):
+    """Marca CT-e como separados (bip que achou a fatura)."""
+    marcas = [m for m in (payload.get("marcas") or []) if isinstance(m, dict)][:200]
+    return {"marcas": separar_faturas.marcar(db, marcas, _quem_separa(request))}
+
+
+@app.post("/api/separar-faturas/finalizar", dependencies=[Depends(exigir_tela_api("separar_faturas"))])
+def api_separar_faturas_finalizar(request: Request, payload: dict, db: Session = Depends(get_db)):
+    try:
+        fid = int(payload.get("fatura_id"))
+    except (TypeError, ValueError):
+        return JSONResponse({"erro": "Fatura inválida."}, status_code=400)
+    return {"ok": separar_faturas.finalizar(db, fid, _quem_separa(request))}
+
+
+@app.post("/api/separar-faturas/consultar", dependencies=[Depends(exigir_tela_api("separar_faturas"))])
 def api_separar_faturas_consultar(request: Request, payload: dict, db: Session = Depends(get_db)):
     """CT-e nossos que o documento bipado representa -- só consulta, não registra bip."""
     raizes = {str(r)[:8] for r in (payload.get("clientes") or []) if str(r or "").isdigit()}
@@ -1121,7 +1161,7 @@ def api_separar_faturas_consultar(request: Request, payload: dict, db: Session =
     return separar_faturas.consultar(db, str(payload.get("leitura") or ""), raizes, filiais, escopo_empresas(request))
 
 
-@app.post("/api/separar-faturas/detalhes", dependencies=[Depends(exigir_tela_api("bipagem"))])
+@app.post("/api/separar-faturas/detalhes", dependencies=[Depends(exigir_tela_api("separar_faturas"))])
 def api_separar_faturas_detalhes(request: Request, payload: dict, db: Session = Depends(get_db)):
     """CT-e do parceiro, NF e destino dos CT-e de uma fatura (lista dos que faltam)."""
     filial = str(payload.get("cnpj_filial") or "")

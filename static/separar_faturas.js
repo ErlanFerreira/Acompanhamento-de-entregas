@@ -1,7 +1,7 @@
-// Separar CTE / Fatura: carrega os PDFs das faturas (lidos no servidor, sem
-// gravar) e, a cada bip, mostra em qual fatura o conhecimento entrou.
-// As faturas e os CT-e já bipados ficam salvos neste navegador (localStorage)
-// até a fatura ser finalizada -- nada vai para o banco.
+// Separar CTE / Fatura: carrega os PDFs das faturas (lidos no servidor) e, a
+// cada bip, mostra em qual fatura o conhecimento entrou. As faturas abertas e
+// os CT-e já bipados ficam no banco até alguém finalizar a fatura: quem abrir
+// a tela (em qualquer computador) continua de onde parou.
 (function () {
   "use strict";
 
@@ -21,27 +21,76 @@
   let faturas = [];
   const abertas = new Set();  // faturas com a lista de faltantes aberta
 
-  const CHAVE_SALVO = "separarFaturas.v1";
+  // Contagem salva só no navegador pela versão anterior da tela: vai pro banco uma vez.
+  const CHAVE_ANTIGA = "separarFaturas.v1";
+  const ATUALIZAR_SEG = 15;
 
-  function salvar() {
-    try {
-      localStorage.setItem(CHAVE_SALVO, JSON.stringify(faturas.map(f => ({
-        fatura: f.fatura, ano: f.ano, cnpj_filial: f.cnpj_filial, cnpj_cliente: f.cnpj_cliente,
-        arquivo: f.arquivo, cor: f.cor, ctes: [...f.ctes], separados: [...f.separados],
-      }))));
-    } catch (e) {
-      avisar("Não consegui salvar neste navegador -- se recarregar a página, a contagem se perde.", true);
+  async function api(url, opcoes) {
+    const resp = await fetch(url, { credentials: "same-origin", ...(opcoes || {}) });
+    if (resp.status === 401) throw new Error("sessão expirada -- entre de novo no painel");
+    let r = {};
+    try { r = await resp.json(); } catch (e) { /* sem corpo */ }
+    if (!resp.ok) throw new Error(r.erro || r.detail || "HTTP " + resp.status);
+    return r;
+  }
+  const postJson = (url, corpo) => api(url, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(corpo),
+  });
+
+  // Junta o que veio do banco com o que está na tela (sem perder os detalhes
+  // já carregados). Devolve true se apareceu fatura nova sem a lista de CT-e.
+  function aplicarAbertas(lista, comCtes) {
+    const porId = new Map(faturas.map(f => [f.id, f]));
+    const novas = [];
+    let faltaLista = false;
+    for (const r of lista) {
+      let f = porId.get(r.id);
+      if (!f) {
+        if (!comCtes) { faltaLista = true; continue; }
+        f = { det: {} };
+        Object.assign(f, r, { ctes: new Set(r.ctes), separados: new Set(r.separados) });
+        carregarDetalhes(f);
+      } else {
+        Object.assign(f, r, { ctes: comCtes ? new Set(r.ctes) : f.ctes, separados: new Set(r.separados) });
+      }
+      novas.push(f);
     }
+    faturas = novas;
+    faturas.forEach((f, i) => { f.cor = CORES[i % CORES.length]; });
+    return faltaLista;
   }
 
-  function restaurar() {
-    let salvas = [];
-    try { salvas = JSON.parse(localStorage.getItem(CHAVE_SALVO) || "[]"); } catch (e) { salvas = []; }
-    if (!Array.isArray(salvas)) return;
-    faturas = salvas.filter(f => f && f.fatura && Array.isArray(f.ctes)).map(f => ({
-      ...f, ctes: new Set(f.ctes), separados: new Set(f.separados || []), det: {},
-    }));
-    faturas.forEach(carregarDetalhes);
+  let atualizando = null;
+  function atualizar(comCtes) {
+    if (atualizando) return atualizando;
+    atualizando = (async () => {
+      try {
+        const r = await api("/api/separar-faturas/abertas?ctes=" + (comCtes ? 1 : 0));
+        if (aplicarAbertas(r.faturas || [], comCtes)) aplicarAbertas((await api("/api/separar-faturas/abertas?ctes=1")).faturas || [], true);
+        renderFaturas();
+        return true;
+      } catch (e) {
+        avisar("Não consegui buscar as faturas abertas: " + e.message, true);
+        return false;
+      } finally {
+        atualizando = null;
+      }
+    })();
+    return atualizando;
+  }
+
+  async function importarAntigas() {
+    let salvas;
+    try { salvas = JSON.parse(localStorage.getItem(CHAVE_ANTIGA) || "null"); } catch (e) { salvas = null; }
+    if (!Array.isArray(salvas) || !salvas.length) return;
+    try {
+      for (const f of salvas) {
+        if (f && f.fatura && Array.isArray(f.ctes)) await postJson("/api/separar-faturas/importar", f);
+      }
+      localStorage.removeItem(CHAVE_ANTIGA);
+    } catch (e) {
+      avisar("Não consegui passar para o banco a contagem salva neste navegador: " + e.message, true);
+    }
   }
 
   const esc = s => String(s == null ? "" : s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -52,20 +101,16 @@
     msg.classList.toggle("erro", !!erro);
   }
 
-  function proximaCor() {
-    const usadas = new Set(faturas.map(f => f.cor));
-    return CORES.find(c => !usadas.has(c)) || CORES[faturas.length % CORES.length];
-  }
-
-  const chaveFat = f => f.cnpj_filial + "|" + f.fatura;
+  const chaveFat = f => String(f.id);
   const faltantes = f => [...f.ctes].filter(n => !f.separados.has(n)).sort((a, b) => Number(a) - Number(b));
+  const feitos = f => [...f.ctes].filter(n => f.separados.has(n)).length;
 
   function renderFaturas() {
     lista.innerHTML = faturas.map((f, i) => {
-      const falta = f.ctes.size - f.separados.size;
+      const falta = f.ctes.size - feitos(f);
       return '<span class="sf-chip" style="background:' + f.cor + '">Fatura <b>' + esc(f.fatura) + '</b> · ' +
-        f.separados.size + ' de ' + f.ctes.size + ' <span class="sf-falta">' + (falta ? "faltam " + falta : "completa ✔") +
-        '</span><button type="button" data-i="' + i + '" title="Finalizar: tira a fatura da tela e apaga a contagem salva">Finalizar</button></span>';
+        feitos(f) + ' de ' + f.ctes.size + ' <span class="sf-falta">' + (falta ? "faltam " + falta : "completa ✔") +
+        '</span><button type="button" data-i="' + i + '" title="Finalizar: a fatura sai da tela de todos">Finalizar</button></span>';
     }).join("");
     renderFaltam();
   }
@@ -82,7 +127,7 @@
     faltamSec.hidden = !faturas.length;
     faltamDiv.innerHTML = faturas.map((f, i) => {
       const falta = faltantes(f);
-      const pct = f.ctes.size ? Math.round(100 * f.separados.size / f.ctes.size) : 0;
+      const pct = f.ctes.size ? Math.round(100 * feitos(f) / f.ctes.size) : 0;
       let corpo;
       if (!falta.length) corpo = '<div class="sf-completa">Todos os ' + f.ctes.size + " CT-e desta fatura foram bipados.</div>";
       else corpo = '<div class="table-scroll"><table class="detail"><thead><tr><th>CT-e nosso</th><th>CT-e parceiro</th>' +
@@ -92,6 +137,7 @@
         '<summary><span class="sf-bola" style="background:' + f.cor + '"></span><b>Fatura ' + esc(f.fatura) + "</b>" +
         '<span class="sf-conta">' + (falta.length ? "faltam <b>" + falta.length + "</b> de " + f.ctes.size : "completa ✔") + "</span>" +
         '<span class="sf-barra"><span style="width:' + pct + "%;background:" + f.cor + '"></span></span>' +
+        (f.criado_por ? '<span class="sf-conta">aberta por ' + esc(f.criado_por) + (f.criado_em ? " em " + esc(f.criado_em) : "") + "</span>" : "") +
         (falta.length ? '<button type="button" class="btn" data-copiar="' + i + '">Copiar lista</button>' : "") +
         "</summary>" + corpo + "</details>";
     }).join("");
@@ -147,16 +193,16 @@
     const b = e.target.closest("button[data-i]");
     if (!b) return;
     const f = faturas[Number(b.dataset.i)];
-    const falta = f.ctes.size - f.separados.size;
-    const pergunta = falta
-      ? "Ainda faltam " + falta + " CT-e na fatura " + f.fatura + ".\nFinalizar mesmo assim? A contagem dela será apagada."
-      : "Finalizar a fatura " + f.fatura + "? Ela sai da tela e a contagem salva é apagada.";
+    const falta = f.ctes.size - feitos(f);
+    const pergunta = (falta
+      ? "Ainda faltam " + falta + " CT-e na fatura " + f.fatura + ".\nFinalizar mesmo assim?"
+      : "Finalizar a fatura " + f.fatura + "?") + "\nEla sai da tela de todos que estão separando.";
     if (!confirm(pergunta)) { entrada.focus(); return; }
-    faturas.splice(faturas.indexOf(f), 1);
-    salvar();
-    renderFaturas();
-    avisar("Fatura " + f.fatura + " finalizada.");
-    entrada.focus();
+    b.disabled = true;
+    postJson("/api/separar-faturas/finalizar", { fatura_id: f.id })
+      .then(() => { avisar("Fatura " + f.fatura + " finalizada."); return atualizar(false); })
+      .catch(err => { avisar("Não consegui finalizar: " + err.message, true); b.disabled = false; })
+      .finally(() => entrada.focus());
   });
 
   fArquivos.addEventListener("change", async () => {
@@ -168,25 +214,13 @@
       try {
         const dados = new FormData();
         dados.append("arquivo", arq);
-        const resp = await fetch("/api/separar-faturas/fatura", { method: "POST", credentials: "same-origin", body: dados });
-        if (resp.status === 401) throw new Error("sessão expirada -- entre de novo no painel");
-        const r = await resp.json();
-        if (!resp.ok) throw new Error(r.erro || "HTTP " + resp.status);
-        const ja = faturas.findIndex(f => f.fatura === r.fatura && f.cnpj_filial === r.cnpj_filial);
-        const item = {
-          ...r, ctes: new Set(r.ctes), cor: ja >= 0 ? faturas[ja].cor : proximaCor(),
-          // Carregar a mesma fatura de novo não perde o que já foi bipado.
-          separados: new Set(ja >= 0 ? [...faturas[ja].separados].filter(n => r.ctes.includes(n)) : []),
-          det: ja >= 0 ? faturas[ja].det : {},
-        };
-        if (ja >= 0) faturas[ja] = item; else faturas.push(item);
-        carregarDetalhes(item);
+        // Carregar de novo uma fatura já aberta só atualiza a lista de CT-e (os bips continuam).
+        await api("/api/separar-faturas/fatura", { method: "POST", body: dados });
       } catch (e) {
         erros.push(arq.name + ": " + e.message);
       }
     }
-    salvar();
-    renderFaturas();
+    await atualizar(true);
     if (erros.length) avisar(erros.join(" | "), true);
     else avisar(faturas.length ? "Pronto. Pode bipar." : "Pode escolher vários PDFs de uma vez.");
     entrada.focus();
@@ -298,20 +332,38 @@
       return;
     }
 
-    // Marca como separado em cada fatura (antes ver se já tinha sido bipado).
-    let novos = 0;
+    // Marca como separado em cada fatura, no banco (lá se vê se alguém já tinha bipado).
+    const marcas = [];
     for (const x of dentro) {
       const n = semZeros(x.c.cte);
       for (const f of x.fats) {
-        if (!f.separados.has(n)) { f.separados.add(n); novos++; }
+        marcas.push({ fatura_id: f.id, cte: n });
         if (!f.det[n] && x.c.cte_fmt) f.det[n] = x.c;
       }
     }
-    if (novos) salvar();
+    let avisoSalvo = "";
+    let repetido = false;
+    try {
+      const resp = await postJson("/api/separar-faturas/marcar", { marcas });
+      const ok = (resp.marcas || []).filter(m => !m.erro);
+      for (const m of ok) {
+        const f = faturas.find(ff => ff.id === m.fatura_id);
+        if (f) f.separados.add(m.cte);
+      }
+      const antes = ok.filter(m => !m.novo);
+      repetido = ok.length > 0 && antes.length === ok.length;
+      if (repetido) {
+        const quem = [...new Set(antes.map(m => [m.bipado_por, m.bipado_em].filter(Boolean).join(" em ")))].filter(Boolean);
+        avisoSalvo = '<div class="sf-aviso">Já tinha sido bipado' + (quem.length ? " (" + esc(quem.join("; ")) + ")" : "") + "</div>";
+      }
+      if ((resp.marcas || []).some(m => m.erro))
+        avisoSalvo += '<div class="sf-aviso">Fatura já finalizada por outra pessoa</div>';
+    } catch (e) {
+      avisoSalvo = '<div class="sf-aviso">NÃO SALVOU (' + esc(e.message) + ") — bipe de novo</div>";
+    }
     renderFaturas();
-    const repetido = novos === 0;
     const restam = nas.map(f => (nas.length > 1 ? "fatura " + esc(f.fatura) + ": " : "") +
-      (f.ctes.size - f.separados.size ? "faltam " + (f.ctes.size - f.separados.size) : "completa ✔")).join(" · ");
+      (f.ctes.size - feitos(f) ? "faltam " + (f.ctes.size - feitos(f)) : "completa ✔")).join(" · ");
 
     const det = dentro.map(x => linhaDetalhe(x.c, x.fats)).join("<hr>");
     let html;
@@ -320,16 +372,14 @@
       tocar([[NOTAS[faturas.indexOf(f) % NOTAS.length], .12]]);
       html = '<div class="sf-rotulo">Fatura</div><div class="sf-numero">' + esc(f.fatura) + '</div><div class="sf-det">' + det + "</div>";
       if (dentro.length > 1) html += '<div class="sf-aviso">' + dentro.length + " CT-e nossos neste conhecimento</div>";
-      if (repetido) html += '<div class="sf-aviso">Já tinha sido bipado</div>';
-      html += '<div class="sf-det">' + restam + "</div>";
+      html += avisoSalvo + '<div class="sf-det">' + restam + "</div>";
       mostrar(f.cor, html);
     } else {
       tocar([[700, .1], [500, .2]]);
       html = '<div class="sf-rotulo">Em mais de uma fatura</div><div class="sf-numero varias">' +
         nas.map(f => esc(f.fatura)).join(" + ") + '</div><div class="sf-det">' + det + "</div>" +
         '<div class="sf-aviso">Mesmo conhecimento em ' + nas.length + " faturas — tirar cópia</div>" +
-        (repetido ? '<div class="sf-aviso">Já tinha sido bipado</div>' : "") +
-        '<div class="sf-det">' + restam + "</div>";
+        avisoSalvo + '<div class="sf-det">' + restam + "</div>";
       mostrar(COR_VARIAS, html);
     }
     const foraDelas = comFatura.length - dentro.length;
@@ -345,10 +395,18 @@
     if (leitura) processar(leitura);
   });
 
-  restaurar();
-  if (faturas.length) {
-    renderFaturas();
-    avisar("Faturas em andamento recuperadas (" + faturas.map(f => f.fatura).join(", ") + "). Pode continuar bipando.");
-  }
+  // Bips de outras pessoas e faturas finalizadas por elas aparecem sozinhos.
+  setInterval(() => { if (!document.hidden) atualizar(false); }, ATUALIZAR_SEG * 1000);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) atualizar(false); });
+
+  (async () => {
+    avisar("Buscando faturas abertas…");
+    await importarAntigas();
+    if (await atualizar(true)) {
+      avisar(faturas.length
+        ? "Faturas abertas: " + faturas.map(f => f.fatura).join(", ") + ". Pode bipar."
+        : "Pode escolher vários PDFs de uma vez.");
+    }
+  })();
   entrada.focus();
 })();
