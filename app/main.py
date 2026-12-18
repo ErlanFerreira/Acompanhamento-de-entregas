@@ -1195,8 +1195,23 @@ def _resultado_bipagem(db: Session, leitura: str, empresas: set[str] | None = No
     if not escopo.carga_visivel(carga, empresas):
         # Analista só bipa CT-e das empresas dele -- CT-e ainda fora da base
         # também fica de fora (não dá pra saber de quem é).
-        erro = ("Esse CT-e não é de nenhuma das suas empresas." if carga
-                else "CT-e ainda não está na base sincronizada -- não dá pra confirmar se é de uma das suas empresas.")
+        if not carga:
+            erro = "CT-e ainda não está na base sincronizada -- não dá pra confirmar se é de uma das suas empresas."
+        else:
+            # Diz de quem é o CT-e, pra quem bipa (ou o supervisor) achar a
+            # causa: empresa faltando no cadastro do analista, nome diferente
+            # no GW, ou a empresa dele só como destinatário.
+            def nome(v):
+                return (v or "").strip() or "—"
+            erro = (
+                f"CT-e {carga.cte} não é de nenhuma das suas empresas -- "
+                f"tomador: {nome(carga.consignatario)}; remetente: {nome(carga.remetente)}."
+            )
+            if (carga.destinatario or "").strip().upper() in empresas:
+                erro += (
+                    f" A sua empresa {nome(carga.destinatario)} é só o destinatário dele"
+                    " (a Emissão de Protocolo libera pelo tomador ou pelo remetente)."
+                )
         return {"ok": False, "leitura": leitura, "erro": erro}
     resultado = {"ok": True, **dados, "encontrado": carga is not None}
     if not carga:
