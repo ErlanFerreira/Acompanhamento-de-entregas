@@ -27,6 +27,7 @@ from types import SimpleNamespace
 from sqlalchemy import Column, DateTime, Integer, LargeBinary, String
 from sqlalchemy.orm import Session
 
+from . import escopo
 from .db import Base
 from .logistica import classificar as classificar_logistica
 from .models import Meta
@@ -86,6 +87,10 @@ def registro_para_dict(r) -> dict:
         "cnpj_filial": r.cnpj_filial,
         "notas_fiscais": r.notas_fiscais,
         "tipo_conhecimento": r.tipo_conhecimento,  # NORMAL, REENTREGA, CORTESIA, DEVOLUÇÃO...
+        # Raiz do CNPJ do tomador e do remetente -- o escopo do analista também
+        # vale pela raiz (ver escopo.py); só os 8 dígitos, pra pesar pouco.
+        "raiz_cons": escopo.raiz_cnpj(getattr(r, "cnpj_consignatario", None)),
+        "raiz_rem": escopo.raiz_cnpj(getattr(r, "cnpj_remetente", None)),
         "prazo_comprovante_dias": prazo_dias,
         "distancia_km": distancia_km,
     }
@@ -131,14 +136,17 @@ def ler(db: Session, validade: str, data_inicial: str | None, data_final: str | 
         logger.exception("Painel pronto indisponível -- usando as linhas de cargas.")
         return None
 
-    # mesma regra de escopo.filtro_cargas: UPPER(TRIM(tomador ou remetente)) na lista do analista
+    # mesma regra de escopo.filtro_cargas: tomador ou remetente na lista do analista,
+    # pelo nome ou pela raiz do CNPJ (Painel pronto antigo, sem as raízes: só o nome)
     lista = set(empresas) or {""} if empresas is not None else None
     saida = []
     for r in dados:
         emissao = r.get("emissao") or ""
         if emissao < data_inicial or (data_final and emissao > data_final):
             continue
-        if lista is not None and not ({(r.get("consignatario") or "").strip().upper(), (r.get("remetente") or "").strip().upper()} & lista):
+        if lista is not None and not escopo.visivel_por_dados(
+            r.get("consignatario"), r.get("remetente"), r.get("raiz_cons"), r.get("raiz_rem"), lista
+        ):
             continue
         saida.append(r)
     return saida, len(corpo)
