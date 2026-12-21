@@ -1133,15 +1133,25 @@ def api_separar_faturas_importar(request: Request, payload: dict, db: Session = 
         return JSONResponse({"erro": "Fatura inválida."}, status_code=400)
     quem = _quem_separa(request)
     fid = separar_faturas.abrir_fatura(db, payload, quem)
-    separar_faturas.marcar(db, [{"fatura_id": fid, "cte": c} for c in (payload.get("separados") or [])][:5000], quem)
+    separar_faturas.marcar(db, [{"fatura_id": fid, "cte": c} for c in (payload.get("separados") or [])][:5000], quem,
+                           empresas=escopo_empresas(request))
     return {"id": fid}
 
 
 @app.post("/api/separar-faturas/marcar", dependencies=[Depends(exigir_tela_api("separar_faturas"))])
 def api_separar_faturas_marcar(request: Request, payload: dict, db: Session = Depends(get_db)):
-    """Marca CT-e como separados (bip que achou a fatura)."""
+    """Marca CT-e como separados (bip que achou a fatura) -- e grava o bip da
+    Emissão de Protocolo de cada um, pra não precisar bipar de novo lá."""
     marcas = [m for m in (payload.get("marcas") or []) if isinstance(m, dict)][:200]
-    return {"marcas": separar_faturas.marcar(db, marcas, _quem_separa(request))}
+    leitura = str(payload.get("leitura") or "")[:200] or None
+    return {"marcas": separar_faturas.marcar(db, marcas, _quem_separa(request), leitura, escopo_empresas(request))}
+
+
+@app.post("/api/separar-faturas/sincronizar-bipagem", dependencies=[Depends(exigir_tela_api("separar_faturas"))])
+def api_separar_faturas_sincronizar_bipagem(request: Request, db: Session = Depends(get_db)):
+    """CT-e separados antes de a separação gravar o bip da Emissão de Protocolo:
+    grava agora (com a data em que foram separados)."""
+    return {"gravados": separar_faturas.sincronizar_bips(db, escopo_empresas(request))}
 
 
 @app.post("/api/separar-faturas/finalizar", dependencies=[Depends(exigir_tela_api("separar_faturas"))])

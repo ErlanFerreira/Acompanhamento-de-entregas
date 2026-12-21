@@ -1,7 +1,8 @@
 // Separar CTE / Fatura: carrega os PDFs das faturas (lidos no servidor) e, a
 // cada bip, mostra em qual fatura o conhecimento entrou. As faturas abertas e
 // os CT-e já bipados ficam no banco até alguém finalizar a fatura: quem abrir
-// a tela (em qualquer computador) continua de onde parou.
+// a tela (em qualquer computador) continua de onde parou. O bip daqui vale
+// também como o bip da Emissão de Protocolo (o CT-e fica pendente de protocolo).
 (function () {
   "use strict";
 
@@ -392,7 +393,7 @@
     let avisoSalvo = "";
     let repetido = false;
     try {
-      const resp = await postJson("/api/separar-faturas/marcar", { marcas });
+      const resp = await postJson("/api/separar-faturas/marcar", { marcas, leitura });
       const ok = (resp.marcas || []).filter(m => !m.erro);
       for (const m of ok) {
         const f = faturas.find(ff => ff.id === m.fatura_id);
@@ -406,6 +407,7 @@
       }
       if ((resp.marcas || []).some(m => m.erro))
         avisoSalvo += '<div class="sf-aviso">Fatura já finalizada por outra pessoa</div>';
+      avisoSalvo += situacaoProtocolo(ok.map(m => m.protocolo).filter(Boolean));
     } catch (e) {
       avisoSalvo = '<div class="sf-aviso">NÃO SALVOU (' + esc(e.message) + ") — bipe de novo</div>";
     }
@@ -435,6 +437,18 @@
       painel.insertAdjacentHTML("beforeend", '<div class="sf-aviso">O nº também bate com ' + foraDelas + " documento(s) fora das faturas</div>");
   }
 
+  // Como o bip ficou na Emissão de Protocolo (o mesmo CT-e pode vir 2x, um por fatura).
+  function situacaoProtocolo(lista) {
+    if (!lista.length) return "";
+    const protocolos = [...new Set(lista.map(p => p.protocolo_id).filter(Boolean))];
+    if (protocolos.length)
+      return '<div class="sf-det">Já está no protocolo nº ' + protocolos.map(esc).join(", ") + " da Emissão de Protocolo</div>";
+    if (lista.every(p => p.bip === "fora"))
+      return '<div class="sf-aviso">Não foi para a Emissão de Protocolo: CT-e fora das suas empresas (ou ainda fora da base)</div>';
+    if (lista.some(p => p.bip === "novo")) return '<div class="sf-det">✔ Bipado também na Emissão de Protocolo</div>';
+    return '<div class="sf-det">Já estava bipado na Emissão de Protocolo</div>';
+  }
+
   entrada.addEventListener("keydown", e => {
     if (e.key !== "Enter") return;
     e.preventDefault();
@@ -454,6 +468,13 @@
       avisar(faturas.length
         ? "Faturas abertas: " + faturas.map(f => f.fatura).join(", ") + ". Pode bipar."
         : "Pode escolher vários PDFs de uma vez.");
+    }
+    // CT-e separados antes de este bip valer na Emissão de Protocolo: grava lá agora.
+    if (faturas.some(f => f.separados.size)) {
+      try {
+        const r = await postJson("/api/separar-faturas/sincronizar-bipagem", {});
+        if (r.gravados) avisar(r.gravados + " CT-e já separados foram bipados também na Emissão de Protocolo.");
+      } catch (e) { /* tenta de novo na próxima abertura */ }
     }
   })();
   entrada.focus();

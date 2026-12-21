@@ -3,8 +3,11 @@ e a tela diz em qual fatura carregada ele entrou, pra separar os papéis.
 
 As faturas carregadas (PDF do GW, relatório de fatura "Modelo 10") e os CT-e
 já bipados de cada uma ficam no banco (o mesmo dos protocolos) até alguém
-finalizar a fatura -- assim outra pessoa continua de onde parou. O bip daqui
-não conta como recebido (não mexe na Bipagem).
+finalizar a fatura -- assim outra pessoa continua de onde parou.
+
+O bip daqui vale também como o bip da Emissão de Protocolo (tabela
+`bipagens`): o CT-e fica pendente de protocolo e entra no controle de
+comprovantes com a data do bip, sem precisar bipar de novo na outra tela.
 """
 from __future__ import annotations
 
@@ -20,7 +23,7 @@ from sqlalchemy.orm import Session
 
 from . import chave_cte, escopo, relatorios_bipagem
 from .db import Base, engine_da_tabela
-from .models import Carga
+from .models import Bipagem, Carga
 
 BRASILIA = datetime.timezone(datetime.timedelta(hours=-3))
 
@@ -128,9 +131,124 @@ def abrir_fatura(db: Session, dados: dict, quem: str) -> int:
     return f.id
 
 
-def marcar(db: Session, marcas: list[dict], quem: str) -> list[dict]:
-    """Marca CT-e como separados. Para cada um diz se é novo ou quem já tinha
-    bipado (outra pessoa pode estar bipando a mesma fatura)."""
+# ------------------------------------------------- bip da Emissão de Protocolo --
+
+def _chave_do_bip(leitura: str | None, filial: str, numero: int, serie: str) -> str:
+    """Chave gravada no bip: a lida, se é a do próprio CT-e; senão (DACTE do
+    parceiro, que pode cobrir mais de um CT-e nosso, ou número digitado) uma
+    chave que identifica o nosso documento -- o bip é achado pela filial +
+    número + série, gravados em todo bip."""
+    if leitura:
+        try:
+            dados = chave_cte.decodificar(leitura)
+            if dados["modelo"] == chave_cte.MODELO_CTE and dados["cnpj_emitente"] == filial and int(dados["numero"]) == numero:
+                return dados["chave"]
+        except chave_cte.ChaveInvalida:
+            pass
+    return f"SEP:{filial}:{numero}:{serie or '-'}"[:44]
+
+
+def registrar_bips(db: Session, itens: list[dict], empresas: set[str] | None) -> dict[tuple[str, int], dict]:
+    """Grava o bip da Emissão de Protocolo de cada CT-e separado (se ainda não
+    tem). `itens`: {filial, numero, leitura?, bipado_em_utc?}. Devolve, por
+    (filial, número): {"bip": "novo" | "ja" | "fora"} (+ bipado_em/protocolo_id
+    quando já tinha). Analista só grava bip de CT-e das empresas dele (como na
+    Emissão de Protocolo)."""
+    itens = [i for i in itens if i.get("filial") and i.get("numero")]
+    if not itens:
+        return {}
+    filiais = {i["filial"] for i in itens}
+    numeros = {int(i["numero"]) for i in itens}
+
+    cargas: dict[tuple[str, int], Carga] = {}
+    candidatos: set[str] = set()
+    for n in numeros:
+        candidatos |= relatorios_bipagem._candidatos_numero(n)
+    lista = sorted(candidatos)
+    for i in range(0, len(lista), relatorios_bipagem._TAMANHO_LOTE):
+        for c in db.query(Carga).filter(Carga.cnpj_filial.in_(filiais), Carga.cte.in_(lista[i:i + relatorios_bipagem._TAMANHO_LOTE])):
+            if not (c.cte or "").isdigit():
+                continue
+            k = (c.cnpj_filial, int(c.cte))
+            # A fatura lista CT-e, não minuta (mesma numeração na filial).
+            if k not in cargas or relatorios_bipagem.serie_normalizada(cargas[k].serie) == "M":
+                cargas[k] = c
+
+    existentes: dict[tuple[str, int], Bipagem] = {}
+    lista_n = sorted(numeros)
+    for i in range(0, len(lista_n), relatorios_bipagem._TAMANHO_LOTE):
+        for b in (db.query(Bipagem)
+                  .filter(Bipagem.cnpj_filial.in_(filiais), Bipagem.numero.in_(lista_n[i:i + relatorios_bipagem._TAMANHO_LOTE]))
+                  .order_by(Bipagem.bipado_em.asc())):
+            if relatorios_bipagem.serie_normalizada(b.serie) == "M":
+                continue
+            existentes.setdefault((b.cnpj_filial, b.numero), b)
+
+    saida: dict[tuple[str, int], dict] = {}
+    novos: list[Bipagem] = []
+    for item in itens:
+        k = (item["filial"], int(item["numero"]))
+        if k in saida:
+            continue
+        b = existentes.get(k)
+        if b is not None:
+            saida[k] = {"bip": "ja", "bipado_em": b.bipado_em.isoformat() + "Z" if b.bipado_em else None,
+                        "protocolo_id": b.protocolo_id}
+            continue
+        carga = cargas.get(k)
+        if not escopo.carga_visivel(carga, empresas):
+            saida[k] = {"bip": "fora"}
+            continue
+        serie = (carga.serie if carga else "") or ""
+        novo = Bipagem(chave=_chave_do_bip(item.get("leitura"), k[0], k[1], serie),
+                       finalidade=relatorios_bipagem.FINALIDADE_GERAL, cnpj_filial=k[0], numero=k[1], serie=serie)
+        if item.get("bipado_em_utc"):
+            novo.bipado_em = item["bipado_em_utc"]
+        novos.append(novo)
+        saida[k] = {"bip": "novo"}
+    if novos:
+        db.add_all(novos)
+        try:
+            db.commit()
+        except IntegrityError:
+            # Mesma chave já gravada (bip feito agora na outra tela): um por um.
+            db.rollback()
+            for b in novos:
+                copia = Bipagem(chave=b.chave, finalidade=b.finalidade, cnpj_filial=b.cnpj_filial,
+                                numero=b.numero, serie=b.serie, bipado_em=b.bipado_em)
+                db.add(copia)
+                try:
+                    db.commit()
+                except IntegrityError:
+                    db.rollback()
+                    saida[(b.cnpj_filial, b.numero)] = {"bip": "ja"}
+    return saida
+
+
+def sincronizar_bips(db: Session, empresas: set[str] | None) -> int:
+    """CT-e separados nas faturas abertas que ainda não têm o bip da Emissão de
+    Protocolo (bipados antes de a separação gravar esse bip): grava com a data
+    em que foram separados. Devolve quantos gravou."""
+    garantir_tabelas()
+    faturas = {f.id: f for f in db.query(SeparacaoFatura).filter(SeparacaoFatura.finalizada_em.is_(None))}
+    if not faturas:
+        return 0
+    itens = []
+    for fid, cte, quando in db.query(SeparacaoCte.fatura_id, SeparacaoCte.cte, SeparacaoCte.bipado_em).filter(
+            SeparacaoCte.fatura_id.in_(list(faturas))):
+        f = faturas[fid]
+        if f.cnpj_filial and str(cte).isdigit():
+            # Gravado no horário de Brasília; o bip guarda UTC.
+            itens.append({"filial": f.cnpj_filial, "numero": int(cte),
+                          "bipado_em_utc": quando + datetime.timedelta(hours=3) if quando else None})
+    return sum(1 for r in registrar_bips(db, itens, empresas).values() if r["bip"] == "novo")
+
+
+def marcar(db: Session, marcas: list[dict], quem: str, leitura: str | None = None,
+           empresas: set[str] | None = None) -> list[dict]:
+    """Marca CT-e como separados e grava o bip da Emissão de Protocolo de
+    cada um. Para cada um diz se é novo ou quem já tinha bipado (outra pessoa
+    pode estar bipando a mesma fatura)."""
     garantir_tabelas()
     pares = []
     for m in marcas:
@@ -161,6 +279,17 @@ def marcar(db: Session, marcas: list[dict], quem: str) -> list[dict]:
                 ja = db.query(SeparacaoCte).filter(SeparacaoCte.fatura_id == fid, SeparacaoCte.cte == cte).first()
         saida.append({"fatura_id": fid, "cte": cte, "novo": False,
                       "bipado_por": ja.bipado_por if ja else None, "bipado_em": _fmt_hora(ja.bipado_em) if ja else None})
+
+    # O mesmo bip vale na Emissão de Protocolo.
+    filial_da = {f.id: f.cnpj_filial for f in db.query(SeparacaoFatura).filter(
+        SeparacaoFatura.id.in_({m["fatura_id"] for m in saida if not m.get("erro")}))}
+    itens = [{"filial": filial_da.get(m["fatura_id"]), "numero": int(m["cte"]), "leitura": leitura}
+             for m in saida if not m.get("erro")]
+    bips = registrar_bips(db, itens, empresas)
+    for m in saida:
+        r = bips.get((filial_da.get(m["fatura_id"]), int(m["cte"])))
+        if r:
+            m["protocolo"] = r
     return saida
 
 
