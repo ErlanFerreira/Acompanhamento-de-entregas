@@ -17,7 +17,7 @@ import json
 import re
 import threading
 
-from sqlalchemy import Column, DateTime, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Column, DateTime, Integer, String, Text, UniqueConstraint, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -120,6 +120,16 @@ def abrir_fatura(db: Session, dados: dict, quem: str) -> int:
     consulta = consulta.filter(SeparacaoFatura.cnpj_filial == filial) if filial else consulta.filter(
         SeparacaoFatura.cnpj_filial.is_(None))
     f = consulta.first()
+    if f is None:
+        # Fatura finalizada (às vezes por engano) carregada de novo: reabre a
+        # mais recente, com os bips que já tinha, em vez de começar do zero.
+        anterior = db.query(SeparacaoFatura).filter(
+            SeparacaoFatura.fatura == str(dados["fatura"]),
+            SeparacaoFatura.cnpj_filial == filial if filial else SeparacaoFatura.cnpj_filial.is_(None),
+        ).order_by(SeparacaoFatura.id.desc()).first()
+        if anterior is not None:
+            f = anterior
+            f.finalizada_em = f.finalizada_por = None
     if f is None:
         f = SeparacaoFatura(fatura=str(dados["fatura"]), cnpj_filial=filial, criado_em=_agora(), criado_por=quem[:120])
         db.add(f)
@@ -446,4 +456,36 @@ def consultar(db: Session, leitura: str, raizes_clientes: set[str], filiais: set
         vistos.add(c.id)
         ctes.append(_carga_dict(c, via))
     resposta["ctes"] = ctes
+
+    # Em que faturas da separação (abertas ou já finalizadas) esses CT-e estão
+    # -- pra dizer "está na fatura X, finalizada" quando não está nas da tela.
+    pares = {(c["cnpj_filial"], c["cte"]) for c in ctes if c.get("cnpj_filial") and str(c.get("cte")).isdigit()}
+    if resposta.get("modelo") == chave_cte.MODELO_CTE:
+        pares.add((resposta["cnpj_emitente"], str(int(resposta["numero"]))))
+    if resposta.get("digitado"):
+        pares |= {(f, resposta["digitado"]) for f in filiais}
+    resposta["na_separacao"] = faturas_com_ctes(db, pares)
     return resposta
+
+
+def faturas_com_ctes(db: Session, pares: set[tuple[str, str]]) -> list[dict]:
+    """Faturas da separação (abertas ou finalizadas, as 20 mais recentes) que
+    têm algum dos CT-e (filial, número sem zeros)."""
+    if not pares:
+        return []
+    garantir_tabelas()
+    filiais = {f for f, _ in pares}
+    # Filtra no banco (a lista de CT-e é JSON '["96047", ...]'): só vêm as faturas que têm o número.
+    contem = or_(*[SeparacaoFatura.ctes.like(f'%"{n}"%') for n in sorted({n for _, n in pares})[:20]])
+    saida = []
+    for f in (db.query(SeparacaoFatura).filter(SeparacaoFatura.cnpj_filial.in_(filiais), contem)
+              .order_by(SeparacaoFatura.id.desc()).limit(20)):
+        ctes = set(json.loads(f.ctes or "[]"))
+        achados = sorted(n for filial, n in pares if filial == f.cnpj_filial and n in ctes)
+        if achados:
+            saida.append({
+                "id": f.id, "fatura": f.fatura, "ano": f.ano, "ctes": achados,
+                "aberta": f.finalizada_em is None,
+                "finalizada_em": _fmt_hora(f.finalizada_em), "finalizada_por": f.finalizada_por,
+            })
+    return saida

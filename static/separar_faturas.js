@@ -377,6 +377,22 @@
         det = esc(r.cnpj_emitente_fmt ? "Emitente " + r.cnpj_emitente_fmt + " · nº " + r.numero + " — " : "") +
           "não achei CT-e nosso ligado a esse documento na base sincronizada.";
       }
+      // Está numa fatura da separação que não está na tela: finalizada, ou aberta
+      // por outra pessoa agora há pouco.
+      const naTela = new Set(faturas.map(f => f.id));
+      const outras = (r.na_separacao || []).filter(x => !naTela.has(x.id));
+      if (outras.length) {
+        const abertas = outras.filter(x => x.aberta);
+        const linhas = outras.map(x => "Fatura <b>" + esc(x.fatura) + "</b> — " + (x.aberta
+          ? "aberta (a tela vai atualizar; bipe de novo)"
+          : "finalizada" + (x.finalizada_em ? " em " + esc(x.finalizada_em) : "") + (x.finalizada_por ? " por " + esc(x.finalizada_por) : "") +
+            ". Para continuar separando, carregue o PDF dela de novo (volta com os bips que já tinha)."));
+        mostrar(COR_NADA, '<div class="sf-rotulo">Está numa fatura que não está carregada</div><div class="sf-numero varias">' +
+          outras.map(x => esc(x.fatura)).join(" + ") + '</div><div class="sf-det">' + linhas.join("<br>") +
+          (comFatura.length ? "<hr>" + comFatura.slice(0, 4).map(x => linhaDetalhe(x.c, [])).join("<hr>") : "") + "</div>");
+        if (abertas.length) atualizar(true);
+        return;
+      }
       mostrar(COR_NADA, '<div class="sf-rotulo">Não encontrado</div><div class="sf-numero varias">—</div><div class="sf-det">' + det + "</div>");
       return;
     }
@@ -405,8 +421,10 @@
         const quem = [...new Set(antes.map(m => [m.bipado_por, m.bipado_em].filter(Boolean).join(" em ")))].filter(Boolean);
         avisoSalvo = '<div class="sf-aviso">Já tinha sido bipado' + (quem.length ? " (" + esc(quem.join("; ")) + ")" : "") + "</div>";
       }
-      if ((resp.marcas || []).some(m => m.erro))
-        avisoSalvo += '<div class="sf-aviso">Fatura já finalizada por outra pessoa</div>';
+      if ((resp.marcas || []).some(m => m.erro)) {
+        avisoSalvo += '<div class="sf-aviso">Fatura já finalizada por outra pessoa — para continuar, carregue o PDF dela de novo</div>';
+        atualizar(false);
+      }
       avisoSalvo += situacaoProtocolo(ok.map(m => m.protocolo).filter(Boolean));
     } catch (e) {
       avisoSalvo = '<div class="sf-aviso">NÃO SALVOU (' + esc(e.message) + ") — bipe de novo</div>";
