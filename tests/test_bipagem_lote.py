@@ -135,6 +135,13 @@ def test_pendentes_leem_so_as_colunas_necessarias_do_cte():
             assert (o.consignatario, o.cnpj_consignatario, o.remetente, o.serie) == (
                 a.consignatario, a.cnpj_consignatario, a.remetente, a.serie)
     assert consultas == [], consultas
+    # nem a conferência do escopo do analista (usa também o CNPJ do remetente)
+    db.expire_all()
+    leve = rb.cargas_dos_bips(db, todos, leve=True)
+    consultas.clear()
+    for carga in leve.values():
+        rb.carga_visivel(carga, {"OUTRA EMPRESA"})
+    assert consultas == [], consultas
 
 
 def test_gerar_protocolo_continua_funcionando():

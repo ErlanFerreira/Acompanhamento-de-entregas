@@ -13,7 +13,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ["DATABASE_URL"] = "sqlite://"
 
-from sqlalchemy import create_engine  # noqa: E402
+from sqlalchemy import create_engine, event  # noqa: E402
 from sqlalchemy.orm import sessionmaker  # noqa: E402
 from sqlalchemy.pool import StaticPool  # noqa: E402
 from starlette.requests import Request  # noqa: E402
@@ -105,6 +105,20 @@ def test_sem_a_tabela_do_pronto_o_app_continua_funcionando():
     painel_snapshot.gravar(db, registros, HOJE, 90, validade)
     painel_snapshot.PainelSnapshot.__table__.drop(eng)
     assert len(_chamar(db, {"TINTAS ALFA"}, (HOJE - datetime.timedelta(days=16)).isoformat())["records"]) > 0
+
+
+def test_leitura_do_banco_nao_faz_consulta_por_cte():
+    # Coluna adiada (defer) que a resposta usa vira uma consulta extra POR CT-e:
+    # com dezenas de milhares, o Painel fica minutos sem responder.
+    eng, db, _, _ = _montar()
+    consultas = []
+    event.listen(eng, "before_cursor_execute", lambda *a: consultas.append(a[2]))
+    for empresas in (None, {"TINTAS ALFA"}):
+        db.expire_all()
+        consultas.clear()
+        resposta = _chamar(db, empresas, None)  # todas as datas: sempre lê do banco
+        assert resposta["meta"]["carregados"] > 50
+        assert len([s for s in consultas if "FROM cargas" in s]) <= 2, len(consultas)  # a lista e o total
 
 
 def test_mede_o_uso_de_cada_caminho():

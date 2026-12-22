@@ -382,10 +382,10 @@ def api_cargas(
             records, bytes_do_banco = pronto
             rotulo = "cargas_pronto"
         else:
-            # Sem as colunas que a tela não usa (CNPJ, endereço, redespacho...): menos bytes saindo do banco.
+            # Sem as colunas que a resposta não usa: menos bytes saindo do banco. Só adie o que
+            # registro_para_dict NÃO lê -- coluna adiada e lida vira uma consulta por CT-e.
             q = db.query(Carga).options(
-                defer(Carga.cte_redespacho), defer(Carga.cnpj_consignatario), defer(Carga.endereco_consignatario),
-                defer(Carga.cnpj_remetente), defer(Carga.atualizado_em),
+                defer(Carga.cte_redespacho), defer(Carga.endereco_consignatario), defer(Carga.atualizado_em),
             )
             if filtro is not None:
                 q = q.filter(filtro)

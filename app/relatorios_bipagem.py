@@ -98,7 +98,7 @@ def _em_blocos(valores: list[str]):
 # um deles numa carga "leve" faria uma consulta extra por carga.
 _COLUNAS_CARGA_LEVES = (
     Carga.id, Carga.cnpj_filial, Carga.cte, Carga.serie, Carga.emissao, Carga.remetente,
-    Carga.consignatario, Carga.cnpj_consignatario, Carga.cte_redespacho,
+    Carga.consignatario, Carga.cnpj_consignatario, Carga.cnpj_remetente, Carga.cte_redespacho,
 )
 
 
