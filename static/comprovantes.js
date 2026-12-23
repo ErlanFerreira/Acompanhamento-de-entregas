@@ -288,9 +288,20 @@
       location.href = u.toString();  // o "#situacao/..." ou "#prazo/..." aberto continua
     }
 
+    // "Personalizado" já vem com o "De" do período que estava na tela (a lista não
+    // muda); só com o "Até", sem "De", a página recarregava TODAS as datas.
+    function inicioDoPeriodo(preset) {
+      if (preset === "all") return records.reduce((menor, r) => r.emissao && (!menor || r.emissao < menor) ? r.emissao : menor, "");
+      const d = new Date(REF_DATE);
+      d.setDate(d.getDate() - parseInt(preset, 10));
+      return isoLocal(d);
+    }
+
     datePresetEl.addEventListener("change", function () {
+      const anterior = state.datePreset;
       state.datePreset = this.value;
       const custom = this.value === "custom";
+      if (custom && !dateFromEl.value) dateFromEl.value = inicioDoPeriodo(anterior);
       [dateFromEl, dateToEl, dateSepEl].forEach(el => { el.style.display = custom ? "inline-block" : "none"; });
       if (!custom && precisaRecarregar(this.value)) { recarregarCom(this.value); return; }
       render();
@@ -306,7 +317,7 @@
       clearTimeout(datasTimer);
       if (!dataValida(dateFromEl.value) || !dataValida(dateToEl.value)) return;
       datasTimer = setTimeout(() => {
-        if (precisaRecarregar("custom", dateFromEl.value)) { recarregarCom("custom", dateFromEl.value, dateToEl.value); return; }
+        if (dateFromEl.value && precisaRecarregar("custom", dateFromEl.value)) { recarregarCom("custom", dateFromEl.value, dateToEl.value); return; }
         render();
       }, 600);
     }
